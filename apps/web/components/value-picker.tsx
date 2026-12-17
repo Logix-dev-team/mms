@@ -32,7 +32,7 @@ export function AddValue({
           if (e.key === "Enter" && !e.nativeEvent.isComposing) add();
         }}
         onBlur={add}
-        className="h-8 w-36 rounded-full bg-background pr-8"
+        className="h-8 w-36 rounded-md bg-background pr-8"
       />
       <Plus aria-hidden className="pointer-events-none absolute top-2 right-2.5 size-4 text-muted-foreground" />
     </span>
@@ -42,7 +42,7 @@ export function AddValue({
 /** A value that can be taken away. */
 export function ValueTag({ value, onRemove }: { value: string; onRemove: () => void }) {
   return (
-    <span className="inline-flex h-8 items-center rounded-full border border-primary/30 bg-accent pl-3 text-sm font-medium">
+    <span className="inline-flex h-8 items-center rounded-md border border-primary/30 bg-accent pl-3 text-sm font-medium">
       {value}
       <button
         type="button"

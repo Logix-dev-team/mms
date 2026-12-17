@@ -1,23 +1,15 @@
-import { SearchX } from "lucide-react";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Logo } from "@/components/logo";
 
 export default function NotFound() {
   return (
-    <Empty className="min-h-[60svh]">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <SearchX />
-        </EmptyMedia>
-        <EmptyTitle>Nothing here</EmptyTitle>
-        <EmptyDescription>It may have been deleted, or the link may be wrong.</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent>
-        <Button asChild>
-          <Link href="/">Go to the dashboard</Link>
-        </Button>
-      </EmptyContent>
-    </Empty>
+    <main className="flex min-h-svh flex-col items-start justify-center gap-6 px-5 text-[17px] text-night sm:items-center sm:text-center">
+      <Logo className="h-9" />
+      <h1 className="font-display text-4xl sm:text-5xl">This page doesn&apos;t exist</h1>
+      <p className="text-night/75">The link may be wrong, or the page may have moved.</p>
+      <Link href="/" className="inline-flex h-12 items-center rounded-lg bg-beam px-6 font-semibold text-night hover:bg-[#ff8640]">
+        Go to the home page
+      </Link>
+    </main>
   );
 }

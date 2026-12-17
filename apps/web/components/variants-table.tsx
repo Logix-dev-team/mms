@@ -1,6 +1,6 @@
 "use client";
 
-import { Layers, PackagePlus, Pencil, Plus } from "lucide-react";
+import { PackagePlus, Pencil, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -11,12 +11,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { send, useSubmit } from "@/lib/client-api";
 import { findColor, guessHex, productColors, variantColor, variantImage } from "@/lib/colors";
 import { centsToText, marginPercent, money, number, parseMoney, parseQuantity, variantName } from "@/lib/format";
-import type { Currency, Product, Reason, Variant } from "@/lib/types";
+import type { Currency, Product, ProductSummary, Reason, Variant } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { PriceInput } from "./price-input";
 import { StockCount } from "./stock";
 import { ColorRow, useUploader } from "./image-inputs";
 import { Swatch } from "./swatch";
+import { Can, useCan, useSettings } from "./me-provider";
 import { DeleteButton, Dropdown, Modal, ErrorNote, FormField, Thumb } from "./shared";
 
 type OpenDialog = { kind: "stock" | "edit"; variant: Variant } | { kind: "add" };
@@ -33,6 +34,8 @@ export function VariantsTable({
   sold: Record<string, number>;
   days: number;
 }) {
+  const can = useCan();
+  const seesCosts = can("sales.view");
   const [dialog, setDialog] = useState<OpenDialog>();
   const [pickedColor, setPickedColor] = useState<string>();
   const close = () => setDialog(undefined);
@@ -50,10 +53,8 @@ export function VariantsTable({
   return (
     <Card className="gap-4 pb-2">
       <CardHeader className="flex items-center justify-between gap-3">
-        <CardTitle className="flex items-center gap-2">
-          <Layers aria-hidden className="size-5 text-link" /> {hasOptions ? "Variants" : "Stock and price"}
-        </CardTitle>
-        {hasOptions && (
+        <CardTitle>{hasOptions ? "Variants" : "Stock and price"}</CardTitle>
+        {hasOptions && can("products.manage") && (
           <Button variant="outline" onClick={() => setDialog({ kind: "add" })}>
             <Plus aria-hidden /> Add variant
           </Button>
@@ -73,8 +74,8 @@ export function VariantsTable({
       )}
       <div className="px-2">
         <Table>
-          <TableHeader className="bg-secondary">
-            <TableRow className="hover:bg-transparent [&>th]:font-semibold [&>th]:text-foreground">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
               {options.map((name) => (
                 <TableHead key={name}>{name}</TableHead>
               ))}
@@ -82,9 +83,9 @@ export function VariantsTable({
               <TableHead className="text-center">In stock</TableHead>
               <TableHead className="text-right">Low at</TableHead>
               <TableHead className="text-right">Sold, {days} days</TableHead>
-              <TableHead className="text-right">Unit cost</TableHead>
+              {seesCosts && <TableHead className="text-right">Unit cost</TableHead>}
               <TableHead className="text-right">Selling price</TableHead>
-              <TableHead className="text-right">Margin</TableHead>
+              {seesCosts && <TableHead className="text-right">Margin</TableHead>}
               <TableHead>
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -124,39 +125,47 @@ export function VariantsTable({
                     {number(variant.lowStockAt)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{number(sold[variant.id] ?? 0)}</TableCell>
-                  <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
-                    {variant.costCents === null ? "Not set" : money(variant.costCents, variant.currency)}
-                  </TableCell>
+                  {seesCosts && (
+                    <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
+                      {variant.costCents === null ? "Not set" : money(variant.costCents, variant.currency)}
+                    </TableCell>
+                  )}
                   <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
                     {money(variant.priceCents, variant.currency)}
                   </TableCell>
-                  <TableCell
-                    className={cn(
-                      "text-right tabular-nums",
-                      margin === undefined ? "text-muted-foreground" : margin < 0 && "font-medium text-destructive",
-                    )}
-                  >
-                    {margin === undefined ? "–" : `${margin}%`}
-                  </TableCell>
+                  {seesCosts && (
+                    <TableCell
+                      className={cn(
+                        "text-right tabular-nums",
+                        margin === undefined ? "text-muted-foreground" : margin < 0 && "font-medium text-destructive",
+                      )}
+                    >
+                      {margin === undefined ? "–" : `${margin}%`}
+                    </TableCell>
+                  )}
                   <TableCell className="right-0 max-lg:sticky max-lg:bg-card">
                     <div className="flex justify-end gap-1">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label={`Update stock for ${label}`}
-                        onClick={() => setDialog({ kind: "stock", variant })}
-                      >
-                        <PackagePlus aria-hidden /> <span className="max-sm:hidden">Update stock</span>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Edit ${label}`}
-                        title="Edit"
-                        onClick={() => setDialog({ kind: "edit", variant })}
-                      >
-                        <Pencil aria-hidden />
-                      </Button>
+                      {can("stock.manage") && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Update stock for ${label}`}
+                          onClick={() => setDialog({ kind: "stock", variant })}
+                        >
+                          <PackagePlus aria-hidden /> <span className="max-sm:hidden">Update stock</span>
+                        </Button>
+                      )}
+                      {can("products.manage") && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Edit ${label}`}
+                          title="Edit"
+                          onClick={() => setDialog({ kind: "edit", variant })}
+                        >
+                          <Pencil aria-hidden />
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -182,7 +191,7 @@ function ColorChip({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-const reasons: { value: Exclude<Reason, "initial">; label: string; sign: 1 | -1 | 0 }[] = [
+const reasons: { value: Exclude<Reason, "initial" | "cancelled" | "transferred">; label: string; sign: 1 | -1 | 0 }[] = [
   { value: "received", label: "Received from supplier", sign: 1 },
   { value: "sold", label: "Sold", sign: -1 },
   { value: "returned", label: "Returned by customer", sign: 1 },
@@ -195,7 +204,7 @@ export function StockDialog({
   variant,
   onClose,
 }: {
-  product: Product;
+  product: ProductSummary;
   variant: Variant;
   onClose: () => void;
 }) {
@@ -289,6 +298,7 @@ export function VariantDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const settings = useSettings();
   const { busy, error, run } = useSubmit();
   const uploader = useUploader();
   // A new variant most likely shares the currency of the ones beside it.
@@ -383,15 +393,17 @@ export function VariantDialog({
             required
             defaultValue={variant && centsToText(variant.priceCents)}
           />
-          <FormField label={`Cost (${currency}, optional)`}>
-            <Input
-              name="cost"
-              inputMode="decimal"
-              placeholder="0.00"
-              defaultValue={variant && centsToText(variant.costCents)}
-              className="tabular-nums"
-            />
-          </FormField>
+          <Can do="sales.view">
+            <FormField label={`Cost (${currency}, optional)`}>
+              <Input
+                name="cost"
+                inputMode="decimal"
+                placeholder="0.00"
+                defaultValue={variant && centsToText(variant.costCents)}
+                className="tabular-nums"
+              />
+            </FormField>
+          </Can>
           {!variant && (
             <FormField label="Opening stock">
               <Input name="stock" required inputMode="numeric" defaultValue="0" className="tabular-nums" />
@@ -402,7 +414,7 @@ export function VariantDialog({
               name="lowStockAt"
               required
               inputMode="numeric"
-              defaultValue={variant?.lowStockAt ?? 5}
+              defaultValue={variant?.lowStockAt ?? settings.lowStockAt}
               className="tabular-nums"
             />
           </FormField>

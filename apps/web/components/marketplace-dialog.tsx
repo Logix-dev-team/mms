@@ -9,11 +9,14 @@ import { send, useSubmit } from "@/lib/client-api";
 import type { Marketplace } from "@/lib/types";
 import { channelChoices, channelName } from "./channel";
 import { currencyChoices } from "./price-input";
+import { useCan, useSettings } from "./me-provider";
 import { DeleteButton, Dropdown, Modal, ErrorNote, FormField } from "./shared";
 
 /** Adds a marketplace, or edits the one it is given. */
 export function MarketplaceButton({ marketplace }: { marketplace?: Marketplace }) {
+  const can = useCan();
   const [open, setOpen] = useState(false);
+  if (!can("marketplaces.manage")) return null;
   return (
     <>
       <Button variant={marketplace ? "outline" : "default"} onClick={() => setOpen(true)}>
@@ -26,6 +29,7 @@ export function MarketplaceButton({ marketplace }: { marketplace?: Marketplace }
 
 function MarketplaceDialog({ marketplace, onClose }: { marketplace?: Marketplace; onClose: () => void }) {
   const router = useRouter();
+  const settings = useSettings();
   const { busy, error, run } = useSubmit();
   const [channel, setChannel] = useState(marketplace?.channel ?? "");
   const [name, setName] = useState(marketplace?.name ?? "");
@@ -51,7 +55,7 @@ function MarketplaceDialog({ marketplace, onClose }: { marketplace?: Marketplace
         onClose();
       } else {
         const created = await send<Marketplace>("POST", "/marketplaces", body);
-        router.push(`/marketplaces/${created.id}`);
+        router.push(`/portal/marketplaces/${created.id}`);
         router.refresh();
       }
     });
@@ -82,7 +86,7 @@ function MarketplaceDialog({ marketplace, onClose }: { marketplace?: Marketplace
           <Textarea name="description" rows={2} defaultValue={marketplace?.description} />
         </FormField>
         <FormField label="Usual currency" hint="New prices start with this one. You can choose another for any price.">
-          <Dropdown name="currency" choices={currencyChoices} defaultValue={marketplace?.currency ?? "USD"} />
+          <Dropdown name="currency" choices={currencyChoices} defaultValue={marketplace?.currency ?? settings.currency} />
         </FormField>
         <ErrorNote>{error}</ErrorNote>
         <div className="flex gap-2 pt-1">
@@ -100,7 +104,7 @@ function MarketplaceDialog({ marketplace, onClose }: { marketplace?: Marketplace
               onDelete={() =>
                 run(async () => {
                   await send("DELETE", `/marketplaces/${marketplace.id}`);
-                  router.push("/marketplaces");
+                  router.push("/portal/marketplaces");
                   router.refresh();
                 })
               }

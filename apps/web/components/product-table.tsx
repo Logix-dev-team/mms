@@ -16,6 +16,7 @@ import { ChannelLogo } from "./channel";
 import { Thumb } from "./shared";
 import { StatusTag, StockCount } from "./stock";
 import { Swatch } from "./swatch";
+import { useCan } from "./me-provider";
 import { VariantMenu } from "./variant-menu";
 
 const MAX_ROWS = 5;
@@ -46,6 +47,7 @@ function summary(product: ListedProduct) {
 
 /** Products with a row per SKU. Give `marketplaces` to show where each one is listed. */
 export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; marketplaces?: Marketplace[] }) {
+  const seesCosts = useCan()("sales.view");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
@@ -83,7 +85,7 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
         "Marketplace",
         "Stock",
         "Currency",
-        "Unit cost",
+        ...(seesCosts ? ["Unit cost"] : []),
         "Selling price",
       ],
       ...chosen.map(({ product, variant }) => [
@@ -94,7 +96,7 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
         product.marketplace.name,
         variant.stock,
         variant.currency,
-        centsToText(variant.costCents),
+        ...(seesCosts ? [centsToText(variant.costCents)] : []),
         centsToText(variant.priceCents),
       ]),
     ]);
@@ -117,8 +119,8 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
       )}
       <Card className="mt-4 p-0">
         <Table className="min-w-4xl">
-          <TableHeader className="bg-secondary">
-            <TableRow className="hover:bg-transparent [&>th]:h-12 [&>th]:font-semibold [&>th]:text-foreground">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent [&>th]:h-12">
               <TableHead className="w-10 pl-5">
                 <Checkbox
                   aria-label="Select every SKU shown"
@@ -132,9 +134,11 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
               {others.length > 0 && <TableHead>{others.length === 1 ? others[0] : "Options"}</TableHead>}
               {marketplaces && <TableHead className="border-l pl-4">Marketplace listing</TableHead>}
               <TableHead className="text-center">Stock</TableHead>
-              <TableHead className="w-24 text-center leading-tight whitespace-normal">Unit cost{suffix}</TableHead>
+              {seesCosts && (
+                <TableHead className="w-24 text-center leading-tight whitespace-normal">Unit cost{suffix}</TableHead>
+              )}
               <TableHead className="w-28 text-center leading-tight whitespace-normal">Selling price{suffix}</TableHead>
-              <TableHead className="sticky right-0 w-12 bg-secondary">
+              <TableHead className="sticky right-0 w-12 bg-card">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -158,7 +162,7 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
                           <div className="flex min-w-44 items-center gap-3">
                             <Thumb src={mainImage(product)} name={product.name} className="size-16" />
                             <div>
-                              <Link href={`/products/${product.id}`} className="font-semibold hover:underline">
+                              <Link href={`/portal/products/${product.id}`} className="font-semibold hover:underline">
                                 {product.name}
                               </Link>
                               <p className="text-[13px] whitespace-nowrap text-muted-foreground">{summary(product)}</p>
@@ -184,13 +188,15 @@ export function ProductTable({ items, marketplaces }: { items: ListedProduct[]; 
                       <TableCell className="text-center">
                         <StockCount variant={variant} />
                       </TableCell>
-                      <TableCell className="text-center whitespace-nowrap tabular-nums">
-                        {variant.costCents === null ? (
-                          <span className="text-muted-foreground">Not set</span>
-                        ) : (
-                          price(variant.costCents, variant)
-                        )}
-                      </TableCell>
+                      {seesCosts && (
+                        <TableCell className="text-center whitespace-nowrap tabular-nums">
+                          {variant.costCents === null ? (
+                            <span className="text-muted-foreground">Not set</span>
+                          ) : (
+                            price(variant.costCents, variant)
+                          )}
+                        </TableCell>
+                      )}
                       <TableCell className="text-center whitespace-nowrap tabular-nums">
                         {price(variant.priceCents, variant)}
                       </TableCell>

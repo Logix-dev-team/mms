@@ -1,4 +1,4 @@
-import { ArrowRight, HeartPulse } from "lucide-react";
+import { ArrowRight, } from "lucide-react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -13,10 +13,8 @@ export function StockHealth({ rows }: { rows: Performance["health"] }) {
   return (
     <Card className="gap-3 pb-2">
       <CardHeader className="flex items-center justify-between gap-3">
-        <CardTitle className="flex items-center gap-2">
-          <HeartPulse aria-hidden className="size-5 text-link" /> Stock health
-        </CardTitle>
-        <Link href="/products" className="flex items-center gap-1 text-sm font-medium text-link hover:underline">
+        <CardTitle>Stock health</CardTitle>
+        <Link href="/portal/products" className="flex items-center gap-1 text-sm font-medium text-link hover:underline">
           View all products <ArrowRight aria-hidden className="size-4" />
         </Link>
       </CardHeader>
@@ -25,7 +23,7 @@ export function StockHealth({ rows }: { rows: Performance["health"] }) {
       ) : (
         <div className="px-2">
           <Table>
-            <TableHeader className="bg-muted">
+            <TableHeader>
               <TableRow>
                 <TableHead>Product</TableHead>
                 <TableHead className="text-center">SKUs</TableHead>
@@ -44,7 +42,7 @@ export function StockHealth({ rows }: { rows: Performance["health"] }) {
                       <div className="flex min-w-36 items-center gap-3">
                         <Thumb src={mainImage(product)} name={product.name} className="size-11" />
                         <div>
-                          <Link href={`/products/${product.id}`} className="font-semibold hover:underline">
+                          <Link href={`/portal/products/${product.id}`} className="font-semibold hover:underline">
                             {product.name}
                           </Link>
                           <p className="text-[13px] text-muted-foreground">{marketplace}</p>

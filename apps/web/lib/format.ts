@@ -13,7 +13,7 @@ export function money(cents: number, currency: Currency, whole = false) {
 
 export const number = (n: number) => n.toLocaleString("en-US");
 
-const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact" });
+const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 /** 12500 as "12.5K", for chart axes. */
 export const compact = (n: number) => compactFormat.format(n);
 
@@ -68,3 +68,20 @@ export function marginPercent({ priceCents, costCents }: Pick<Variant, "priceCen
   if (costCents === null || !priceCents) return undefined;
   return Math.round(((priceCents - costCents) / priceCents) * 100);
 }
+
+/** "16 Dec", from "2026-12-16". */
+export function dayLabel(date: string) {
+  // The date is a calendar day, so it is read and shown in one fixed zone.
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+/** A part of a total, as "27.4%". */
+export const share = (part: number, total: number) => `${total ? +((part / total) * 100).toFixed(1) : 0}%`;
+
+/** "Dec", from "2026-12". With `year`, "December 2026". */
+export const monthLabel = (month: string, year = false) =>
+  new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-GB", {
+    month: year ? "long" : "short",
+    ...(year && { year: "numeric" }),
+    timeZone: "UTC",
+  });

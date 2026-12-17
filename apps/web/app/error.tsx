@@ -13,7 +13,7 @@ export default function ErrorPage({ retry }: { error: unknown; retry: () => void
         </EmptyMedia>
         <EmptyTitle>This page couldn&apos;t load</EmptyTitle>
         <EmptyDescription>
-          The inventory server may not be running. Check that the API and its database are up, then try again.
+          Something went wrong on our side. Try again in a moment.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>

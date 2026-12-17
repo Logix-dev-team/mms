@@ -1,8 +1,8 @@
 "use client";
 
-import { CircleAlert } from "lucide-react";
-import { Slot } from "radix-ui";
-import { useId, useState, type ComponentProps, type ReactNode } from "react";
+import { ChevronDown, CircleAlert } from "lucide-react";
+import { Popover, Slot } from "radix-ui";
+import { useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -18,9 +18,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  selectTriggerClass,
+  SelectValue,
+} from "@/components/ui/select";
 import { imageSrc } from "@/lib/colors";
 import { cn } from "@/lib/utils";
+import { SEARCH_FROM, SearchMenu, type Choice } from "./search-menu";
 
 /** A label, its control and an optional hint. The control is the only child and receives the id. */
 export function FormField({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -36,21 +44,7 @@ export function FormField({ label, hint, children }: { label: string; hint?: str
   );
 }
 
-type Choice = { value: string; label: string; icon?: ReactNode };
-
-/** A dropdown. Extra props, such as an id or aria-label, go to the part that is clicked. */
-export function Dropdown({
-  choices,
-  name,
-  value,
-  defaultValue,
-  onValueChange,
-  prefix,
-  placeholder,
-  required,
-  className,
-  ...trigger
-}: {
+type DropdownProps = {
   choices: readonly Choice[];
   name?: string;
   value?: string;
@@ -61,7 +55,25 @@ export function Dropdown({
   /** Shown until something is chosen. */
   placeholder?: string;
   required?: boolean;
-} & Omit<ComponentProps<typeof SelectTrigger>, "name" | "value" | "defaultValue">) {
+} & Omit<ComponentProps<"button">, "name" | "value" | "defaultValue" | "children">;
+
+/** A dropdown, with a search box when it is long. Extra props, such as an id, go to the part that is clicked. */
+export function Dropdown(props: DropdownProps) {
+  return props.choices.length >= SEARCH_FROM ? <SearchDropdown {...props} /> : <ShortDropdown {...props} />;
+}
+
+function ShortDropdown({
+  choices,
+  name,
+  value,
+  defaultValue,
+  onValueChange,
+  prefix,
+  placeholder,
+  required,
+  className,
+  ...trigger
+}: DropdownProps) {
   return (
     <Select name={name} value={value} defaultValue={defaultValue} onValueChange={onValueChange} required={required}>
       <SelectTrigger className={cn("w-full bg-background", className)} {...trigger}>
@@ -70,13 +82,73 @@ export function Dropdown({
       </SelectTrigger>
       <SelectContent>
         {choices.map((c) => (
-          <SelectItem key={c.value} value={c.value}>
+          <SelectItem key={c.value} value={c.value} textValue={c.label}>
             {c.icon}
             {c.label}
           </SelectItem>
         ))}
       </SelectContent>
     </Select>
+  );
+}
+
+function SearchDropdown({
+  choices,
+  name,
+  value,
+  defaultValue,
+  onValueChange,
+  prefix,
+  placeholder,
+  required,
+  className,
+  ...trigger
+}: DropdownProps) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [picked, setPicked] = useState(defaultValue);
+  const current = choices.find((c) => c.value === (value ?? picked));
+  return (
+    <>
+      <SearchMenu
+        label={trigger["aria-label"] ?? "Choices"}
+        choices={choices}
+        chosen={current && [current.value]}
+        onPick={(next) => {
+          setPicked(next);
+          onValueChange?.(next);
+        }}
+        trigger={
+          <Popover.Trigger
+            ref={button}
+            aria-haspopup="listbox"
+            data-size="default"
+            data-placeholder={current ? undefined : ""}
+            className={cn(selectTriggerClass, "w-full bg-background", className)}
+            {...trigger}
+          >
+            {prefix && <span className="text-muted-foreground">{prefix}</span>}
+            <span data-slot="select-value">
+              {current?.icon}
+              {current?.label ?? placeholder}
+            </span>
+            <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
+          </Popover.Trigger>
+        }
+      />
+      {(name || required) && (
+        // Not a hidden field, as the browser doesn't check whether those are filled in.
+        <input
+          name={name}
+          value={current?.value ?? ""}
+          required={required}
+          onChange={() => {}}
+          onFocus={() => button.current?.focus()}
+          tabIndex={-1}
+          aria-hidden
+          className="pointer-events-none absolute size-px! opacity-0"
+        />
+      )}
+    </>
   );
 }
 
@@ -166,6 +238,15 @@ export function When({ iso }: { iso: string }) {
   return (
     <time dateTime={iso} suppressHydrationWarning>
       {new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+    </time>
+  );
+}
+
+/** The day alone, also in the viewer's own time zone. */
+export function Day({ iso }: { iso: string }) {
+  return (
+    <time dateTime={iso} suppressHydrationWarning>
+      {new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
     </time>
   );
 }

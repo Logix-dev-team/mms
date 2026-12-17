@@ -17,7 +17,7 @@ export function PageHeader({
       <div className="flex max-w-2xl min-w-0 items-center gap-3">
         {icon}
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold wrap-break-word sm:text-[1.75rem]">{title}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight wrap-break-word">{title}</h1>
           {description && <p className="mt-1 text-muted-foreground">{description}</p>}
         </div>
       </div>

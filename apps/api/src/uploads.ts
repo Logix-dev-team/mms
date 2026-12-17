@@ -23,7 +23,7 @@ export const uploadRoutes =
     await mkdir(directory, { recursive: true });
     await app.register(multipart, { limits: { fileSize: MAX_BYTES, files: 1 } });
 
-    app.post("/uploads", async (req, reply) => {
+    app.post("/uploads", { config: { access: "account" } }, async (req, reply) => {
       const file = await req.file();
       if (!file) throw new HttpError(400, "Choose an image to upload.");
       const data = await file.toBuffer().catch((error) => {
@@ -38,7 +38,7 @@ export const uploadRoutes =
 
     app.get(
       "/uploads/:name",
-      { schema: { params: z.object({ name: z.string().regex(/^[0-9a-f-]{36}\.(png|jpg|webp)$/) }) } },
+      { config: { access: "account" }, schema: { params: z.object({ name: z.string().regex(/^[0-9a-f-]{36}\.(png|jpg|webp)$/) }) } },
       async (req, reply) => {
         const path = join(directory, req.params.name);
         if (!(await stat(path).catch(() => undefined))) throw notFound("Image");

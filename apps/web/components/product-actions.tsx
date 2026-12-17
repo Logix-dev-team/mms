@@ -16,11 +16,14 @@ import {
   useUploader,
   type SingleColor,
 } from "./image-inputs";
+import { useCan } from "./me-provider";
 import { ProductDetailsFields, readProductDetails } from "./product-details-fields";
 import { DeleteButton, Modal, ErrorNote, FormField } from "./shared";
 
 export function EditProductButton({ product }: { product: Product }) {
+  const can = useCan();
   const [open, setOpen] = useState(false);
+  if (!can("products.manage")) return null;
   return (
     <>
       <Button onClick={() => setOpen(true)}>
@@ -97,7 +100,7 @@ function EditProductDialog({ product, onClose }: { product: Product; onClose: ()
             onDelete={() =>
               run(async () => {
                 await send("DELETE", `/products/${product.id}`);
-                router.push(`/marketplaces/${product.marketplaceId}`);
+                router.push(`/portal/marketplaces/${product.marketplaceId}`);
                 router.refresh();
               })
             }

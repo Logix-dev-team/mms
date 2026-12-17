@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 
-/** Sends a change to the API. Throws an Error whose message can be shown to the user. */
-export async function send<T = void>(method: "POST" | "PATCH" | "DELETE", path: string, body?: object): Promise<T> {
+/** Calls the API, mostly to change something. Throws an Error whose message can be shown to the user. */
+export async function send<T = void>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: object): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
     ...(body instanceof FormData

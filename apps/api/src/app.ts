@@ -1,13 +1,20 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
 import { hasZodFastifySchemaValidationErrors, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
-import { requireSession } from "./auth.ts";
+import { guardRoutes } from "./access.ts";
 import type { Db } from "./db/index.ts";
 import { fromDatabaseError, HttpError } from "./errors.ts";
+import { advertisingRoutes } from "./routes/advertising.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { dashboardRoutes } from "./routes/dashboard.ts";
+import { growthRoutes } from "./routes/growth.ts";
+import { inventoryRoutes } from "./routes/inventory.ts";
 import { marketplaceRoutes } from "./routes/marketplaces.ts";
+import { memberRoutes } from "./routes/members.ts";
+import { orderRoutes } from "./routes/orders.ts";
 import { performanceRoutes } from "./routes/performance.ts";
 import { productRoutes } from "./routes/products.ts";
+import { salesRoutes } from "./routes/sales.ts";
+import { workspaceRoutes } from "./routes/workspaces.ts";
 import { uploadRoutes } from "./uploads.ts";
 
 /** Every error response has the shape `{ message, issues? }`. */
@@ -31,17 +38,25 @@ export function buildApp(db: Db, uploadDirectory: string, options: FastifyServer
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ message: "Not found." }));
 
-  requireSession(app, db);
+  app.decorateRequest("user", null);
+  guardRoutes(app, db);
 
-  app.get("/health", { config: { public: true } }, async () => {
+  app.get("/health", { config: { access: "public" } }, async () => {
     await db.execute("select 1");
     return { ok: true };
   });
   app.register(authRoutes(db));
   app.register(marketplaceRoutes(db));
   app.register(productRoutes(db));
+  app.register(inventoryRoutes(db));
+  app.register(orderRoutes(db));
   app.register(dashboardRoutes(db));
   app.register(performanceRoutes(db));
+  app.register(salesRoutes(db));
+  app.register(advertisingRoutes(db));
+  app.register(growthRoutes(db));
+  app.register(workspaceRoutes(db));
+  app.register(memberRoutes(db));
   app.register(uploadRoutes(uploadDirectory));
   return app;
 }

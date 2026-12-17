@@ -1,4 +1,4 @@
-import { Layers, ShoppingBag } from "lucide-react";
+import { Layers, ShoppingBag, Warehouse } from "lucide-react";
 import type { Channel } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -7,6 +7,7 @@ const tile: Record<Channel, string> = {
   noon: "bg-[#feee00]",
   shopify: "bg-white ring-1 ring-inset ring-border",
   website: "bg-primary text-primary-foreground",
+  warehouse: "bg-[#0f766e] text-white",
   other: "bg-foreground text-background",
 };
 
@@ -55,6 +56,7 @@ const logos: Record<Channel, React.ReactNode> = {
     </svg>
   ),
   website: <ShoppingBag className="size-[58%]" strokeWidth={2} />,
+  warehouse: <Warehouse className="size-[62%]" strokeWidth={2} />,
   other: <Layers className="size-[58%]" strokeWidth={2} />,
 };
 
@@ -63,6 +65,7 @@ const channels: { value: Channel; label: string }[] = [
   { value: "noon", label: "Noon" },
   { value: "shopify", label: "Shopify" },
   { value: "website", label: "Website" },
+  { value: "warehouse", label: "Warehouse" },
   { value: "other", label: "Other marketplace" },
 ];
 

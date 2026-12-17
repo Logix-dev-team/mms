@@ -1,16 +1,39 @@
-import Image from "next/image";
+"use client";
+
+import { imageSrc } from "@/lib/colors";
 import { cn } from "@/lib/utils";
+import { Logo, LogoMark } from "./logo";
+import { useMe } from "./me-provider";
 
-export const systemName = "Marketplace Management System";
-
-/** The Logix Contact logo with the name of this system under it. */
-export function Brand({ className }: { className?: string }) {
-  return (
-    <span className={cn("block w-44", className)}>
-      <Image src="/brand/logo.webp" alt="Logix Contact" width={780} height={156} priority className="h-auto w-full" />
-      <span className="mt-1 block text-[11.5px] leading-tight font-medium whitespace-nowrap text-muted-foreground">
-        {systemName}
+/** The workspace's own logo, or ours with its name until it has one. */
+export function WorkspaceBrand({ className }: { className?: string }) {
+  const { workspace } = useMe();
+  if (!workspace.logo) {
+    return (
+      <span className={cn("block w-44", className)}>
+        <Logo className="h-6 text-night" />
+        <span className="mt-0.5 block truncate text-[12.5px] leading-tight font-semibold text-muted-foreground">
+          {workspace.name}
+        </span>
       </span>
-    </span>
+    );
+  }
+  return (
+    // Uploads come from the API, which next/image can't reach with the visitor's sign-in.
+    <img
+      src={imageSrc(workspace.logo)}
+      alt={workspace.name}
+      className={cn("h-11 w-auto max-w-48 object-contain object-left", className)}
+    />
+  );
+}
+
+/** The same, for where there is only room for a square. A wide logo shows its left end, where the symbol usually is. */
+export function WorkspaceIcon({ className }: { className?: string }) {
+  const { workspace } = useMe();
+  return workspace.logo ? (
+    <img src={imageSrc(workspace.logo)} alt="" className={cn("rounded-md object-cover object-left", className)} />
+  ) : (
+    <LogoMark className={cn("text-night", className)} />
   );
 }

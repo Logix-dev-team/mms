@@ -1,0 +1,72 @@
+import { ChannelLogo } from "@/components/channel";
+import { cn } from "@/lib/utils";
+
+const places = [
+  { key: "amazon", name: "Amazon" },
+  { key: "noon", name: "Noon" },
+  { key: "website", name: "Website" },
+  { key: "warehouse", name: "Warehouse" },
+] as const;
+const LOW = 15;
+
+/** From the same sample business as the screenshots. */
+const rows = [
+  { name: "Insulated Bottle 750 ml", sku: "BTL-750-CHA", stock: [46, 46, 0, 463] },
+  { name: "Chef Knife 20 cm", sku: "KNF-20", stock: [60, 12, 12, 554] },
+  { name: "Ceramic Mug, Set of 4", sku: "MUG-CR4-WHI", stock: [33, 33, 120, 469] },
+  { name: "LED Desk Lamp", sku: "LMP-DSK-WHI", stock: [38, 9, 9, 201] },
+  { name: "Cast Iron Skillet 26 cm", sku: "SKL-26", stock: [77, 55, 55, 353] },
+];
+
+/** The stock of a few SKUs in each place, the way the portal shows it. */
+export const StockTable = () => (
+  <div
+    className="relative overflow-x-auto rounded-xl border border-night/12 bg-white"
+    tabIndex={0}
+    role="region"
+    aria-label="Stock of five sample products in each place"
+  >
+    <table className="w-full text-[13px] tabular-nums sm:min-w-2xl sm:text-[15px]">
+      <thead>
+        <tr className="border-b border-night/12 text-night/70">
+          <th scope="col" className="py-3.5 pr-1 pl-3.5 text-left font-medium sm:px-5">
+            Product
+          </th>
+          {places.map(({ key, name }) => (
+            <th key={key} scope="col" className="px-1.5 py-3.5 font-medium sm:px-3">
+              <span className="flex items-center justify-end gap-2">
+                <ChannelLogo channel={key} /> <span className="max-sm:sr-only">{name}</span>
+              </span>
+            </th>
+          ))}
+          <th scope="col" className="py-3.5 pr-3.5 pl-1.5 text-right font-medium sm:pr-5 sm:pl-3">
+            Total
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ name, sku, stock }) => (
+          <tr key={sku} className="border-b border-night/8 last:border-0">
+            <th scope="row" className="py-3 pr-1 pl-3.5 text-left font-medium sm:px-5">
+              {name}
+              <span className="block text-[13px] font-normal max-sm:hidden text-night/60">{sku}</span>
+            </th>
+            {stock.map((units, i) => (
+              <td key={places[i].key} className="px-1.5 py-3 text-right sm:px-3">
+                <span
+                  className={cn(
+                    units <= LOW && "rounded-md px-1.5 py-1 font-semibold sm:px-2",
+                    units <= LOW && (units ? "bg-low-soft text-low-text" : "bg-out-soft text-destructive"),
+                  )}
+                >
+                  {units}
+                </span>
+              </td>
+            ))}
+            <td className="py-3 pr-3.5 pl-1.5 text-right font-semibold sm:pr-5 sm:pl-3">{stock.reduce((n, units) => n + units, 0)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);

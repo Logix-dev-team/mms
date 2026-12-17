@@ -10,6 +10,11 @@ const levelStyle: Record<StockLevel, string> = {
 };
 const levelText: Record<StockLevel, string> = { ok: "In stock", low: "Low stock", out: "Out of stock" };
 
+/** The level in words. */
+export function StockLevelTag({ level }: { level: StockLevel }) {
+  return <Badge className={cn("h-6 px-2 text-[13px]", levelStyle[level])}>{levelText[level]}</Badge>;
+}
+
 /** The units in stock, colored by level. The level is also in the tooltip and read out by screen readers. */
 export function StockCount({ variant }: { variant: Variant }) {
   const level = stockLevel(variant);

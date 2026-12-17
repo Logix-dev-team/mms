@@ -9,18 +9,13 @@ import {
   ChartTooltipContent,
 } from "@/components/ui/chart";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { compact, number } from "@/lib/format";
+import { compact, dayLabel, number } from "@/lib/format";
 import type { DailyStock } from "@/lib/types";
-
-function dayLabel(date: string) {
-  // The date is a calendar day, so it is read and shown in one fixed zone.
-  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-}
 
 // The chart sets --color-added and --color-removed from these, so they can't refer to the theme's own.
 const config = {
-  added: { label: "Added", color: "#348ff8" },
-  removed: { label: "Removed", color: "#d9622b" },
+  added: { label: "Added", color: "#3f5fd6" },
+  removed: { label: "Removed", color: "#8a92a8" },
 };
 
 /** Units added rise above the line, units removed hang below it, on one scale. */

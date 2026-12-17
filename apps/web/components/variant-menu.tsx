@@ -11,10 +11,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Product, Variant } from "@/lib/types";
+import { useCan } from "./me-provider";
 import { StockDialog, VariantDialog } from "./variants-table";
 
 /** What can be done with one SKU from a product list. */
 export function VariantMenu({ product, variant }: { product: Product; variant: Variant }) {
+  const can = useCan();
   const [dialog, setDialog] = useState<"stock" | "edit">();
   const close = () => setDialog(undefined);
   return (
@@ -26,10 +28,12 @@ export function VariantMenu({ product, variant }: { product: Product; variant: V
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-40">
-          <DropdownMenuItem onSelect={() => setDialog("stock")}>Update stock</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setDialog("edit")}>Edit SKU</DropdownMenuItem>
+          {can("stock.manage") && (
+            <DropdownMenuItem onSelect={() => setDialog("stock")}>Update stock</DropdownMenuItem>
+          )}
+          {can("products.manage") && <DropdownMenuItem onSelect={() => setDialog("edit")}>Edit SKU</DropdownMenuItem>}
           <DropdownMenuItem asChild>
-            <Link href={`/products/${product.id}`}>Open product</Link>
+            <Link href={`/portal/products/${product.id}`}>Open product</Link>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

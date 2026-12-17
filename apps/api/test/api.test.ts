@@ -5,6 +5,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { buildApp } from "../src/app.ts";
 import { createDb, runMigrations } from "../src/db/index.ts";
+import { timeZone } from "../src/time-zone.ts";
 
 // Always a separate database: these tests empty every table.
 const server = process.env.TEST_DATABASE_SERVER ?? "postgres://logix:logix@127.0.0.1:5462";
@@ -12,7 +13,11 @@ const db = createDb(`${server}/logix_test`);
 const uploads = await mkdtemp(join(tmpdir(), "logix-uploads-"));
 const app = buildApp(db, uploads);
 
-const owner = { name: "Test Owner", email: "owner@example.com", password: "test-password-1" };
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+await app.ready();
+const routes = app.guarded.filter((r) => r.method !== "HEAD") as { method: Method; url: string }[];
+
+const owner = { name: "Test Owner", email: "owner@example.com", password: "test-password-1", workspace: "Test Co" };
 let cookie: string;
 const sessionCookie = (res: { headers: Record<string, unknown> }) => String(res.headers["set-cookie"]).split(";")[0]!;
 
@@ -23,18 +28,21 @@ beforeAll(async () => {
   if (!rowCount) await admin.query("create database logix_test");
   await admin.end();
   await runMigrations(db);
-  await db.execute("truncate users cascade");
-  const res = await app.inject({ method: "POST", url: "/auth/setup", payload: owner });
+  await db.execute("truncate users, workspaces cascade");
+  const res = await app.inject({ method: "POST", url: "/auth/signup", payload: owner });
   cookie = sessionCookie(res);
 });
-beforeEach(() => db.execute("truncate marketplaces cascade"));
+beforeEach(async () => {
+  await db.execute("truncate marketplaces, transfers cascade");
+  await db.execute("update workspaces set currency = 'USD', country = '', low_stock_at = 5, target_roas = 300");
+});
 afterAll(async () => {
   await app.close();
   await db.$client.end();
   await rm(uploads, { recursive: true });
 });
 
-async function call(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, payload?: object, as = cookie) {
+async function call(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, payload?: object, as = cookie) {
   const res = await app.inject({ method, url, payload, headers: { cookie: as } });
   return { status: res.statusCode, body: res.body ? res.json() : undefined };
 }
@@ -295,8 +303,8 @@ test("everything needs a session except signing in", async () => {
     401,
   );
   expect((await app.inject({ url: `/uploads/${crypto.randomUUID()}.png` })).statusCode).toBe(401);
-  expect((await call("GET", "/auth/status", undefined, "")).body).toEqual({ user: null, needsSetup: false });
-  expect((await call("POST", "/auth/setup", owner, "")).status).toBe(409);
+  expect((await call("GET", "/auth/status", undefined, "")).body).toEqual({ user: null, isFirst: false, canSignUp: true });
+  expect((await call("POST", "/auth/signup", owner, "")).status).toBe(409);
 });
 
 test("signs in and out", async () => {
@@ -445,4 +453,651 @@ test("remembers which kind of marketplace it is", async () => {
   expect((await call("PATCH", url, { channel: "ebay" })).status).toBe(400);
   const plain = await call("POST", "/marketplaces", { name: "Market stall", currency: "AED" });
   expect(plain.body.channel).toBe("other");
+});
+
+async function shop() {
+  const id = await marketplace();
+  const { body: product } = await call("POST", `/marketplaces/${id}/products`, shirt);
+  const [small, medium, large] = product.variants;
+  const order = (items: object[], fields = {}) => call("POST", `/marketplaces/${id}/orders`, { items, ...fields });
+  const stock = async () =>
+    (await call("GET", `/products/${product.id}`)).body.variants.map((v: any) => v.stock as number);
+  const status = (orderId: string, body: object) => call("POST", `/orders/${orderId}/status`, body);
+  return { id, product, small, medium, large, order, stock, status };
+}
+
+test("an order takes stock and counts as one sale at its own price", async () => {
+  const { id, product, small, medium, order, stock } = await shop();
+  const created = await order(
+    [
+      { variantId: small.id, quantity: 2, priceCents: 1500 },
+      { variantId: medium.id, quantity: 1 },
+    ],
+    { reference: "A-1", customerName: "Sam" },
+  );
+  expect(created).toMatchObject({ status: 201, body: { status: "new", currency: "USD", reference: "A-1" } });
+  expect(await stock()).toEqual([8, 2, 0]);
+
+  const { body: performance } = await call("GET", "/performance?days=7");
+  expect(performance.marketplaces[0].current).toEqual({
+    units: 3,
+    sales: 1,
+    revenue: [{ currency: "USD", cents: 2 * 1500 + 1999 }],
+  });
+
+  // It reads the same after the product is gone.
+  await call("DELETE", `/products/${product.id}`);
+  const { body } = await call("GET", `/orders/${created.body.id}`);
+  expect(body.marketplace.id).toBe(id);
+  expect(body.items).toMatchObject([
+    { productName: "Shirt", sku: "SH-S", variantName: "S", quantity: 2, priceCents: 1500, product: null },
+    { productName: "Shirt", sku: "SH-M", variantName: "M", quantity: 1, priceCents: 1999, variant: null },
+  ]);
+  expect(await call("DELETE", `/marketplaces/${id}`)).toMatchObject({
+    status: 409,
+    body: { message: expect.stringContaining("has orders") },
+  });
+});
+
+test("a rejected order changes nothing", async () => {
+  const { small, medium, large, order, stock } = await shop();
+  const short = await order([
+    { variantId: small.id, quantity: 1 },
+    { variantId: medium.id, quantity: 4 },
+  ]);
+  expect(short).toMatchObject({ status: 409, body: { message: expect.stringContaining("Only 3 of SH-M") } });
+  expect((await order([])).status).toBe(400);
+  expect((await order([{ variantId: small.id, quantity: 0 }])).status).toBe(400);
+  expect((await order([{ variantId: crypto.randomUUID(), quantity: 1 }])).status).toBe(400);
+  const twice = { variantId: small.id, quantity: 1 };
+  expect((await order([twice, twice])).status).toBe(400);
+  await call("PATCH", `/variants/${medium.id}`, { currency: "AED" });
+  expect((await order([twice, { variantId: medium.id, quantity: 1 }])).status).toBe(400);
+
+  const other = await marketplace("Other");
+  expect((await call("POST", `/marketplaces/${other}/orders`, { items: [twice] })).status).toBe(400);
+  expect((await call("POST", `/marketplaces/${large.id}/orders`, { items: [twice] })).status).toBe(404);
+
+  expect(await stock()).toEqual([10, 3, 0]);
+  expect((await call("GET", "/orders")).body.total).toBe(0);
+});
+
+test("simultaneous orders never sell more than there is", async () => {
+  const { small, medium, order, stock } = await shop();
+  const lines = [small, medium].map((v) => ({ variantId: v.id, quantity: 1 }));
+  const results = await Promise.all(
+    Array.from({ length: 8 }, (_, i) => order(i % 2 ? lines : lines.toReversed())),
+  );
+  expect(results.filter((r) => r.status === 201)).toHaveLength(3);
+  expect(results.filter((r) => r.status === 409)).toHaveLength(5);
+  expect(await stock()).toEqual([7, 0, 0]);
+});
+
+test("cancelling puts stock back once and removes the revenue", async () => {
+  const { product, small, order, stock, status } = await shop();
+  const { body } = await order([{ variantId: small.id, quantity: 4 }]);
+  const results = await Promise.all([1, 2, 3].map(() => status(body.id, { status: "cancelled" })));
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409]);
+  expect(await stock()).toEqual([10, 3, 0]);
+  const { body: performance } = await call("GET", "/performance?days=7");
+  expect(performance.marketplaces[0].current).toEqual({ units: 0, sales: 0, revenue: [] });
+  const { body: movements } = await call("GET", `/products/${product.id}/movements`);
+  expect(movements.slice(0, 2).map((m: any) => [m.delta, m.reason, m.note])).toEqual([
+    [4, "cancelled", `Order #${body.number}`],
+    [-4, "sold", `Order #${body.number}`],
+  ]);
+});
+
+test("orders move through their statuses, and returns restock when asked", async () => {
+  const { small, order, stock, status } = await shop();
+  const first = (await order([{ variantId: small.id, quantity: 1 }])).body.id;
+  const second = (await order([{ variantId: small.id, quantity: 2 }])).body.id;
+
+  expect((await status(first, { status: "returned", restock: true })).status).toBe(409);
+  expect((await status(first, { status: "shipped", trackingNumber: "TR1" })).body).toMatchObject({
+    status: "shipped",
+    trackingNumber: "TR1",
+  });
+  expect((await status(first, { status: "cancelled" })).status).toBe(409);
+  expect((await status(first, { status: "new" })).status).toBe(200);
+  // Left out, the tracking number stays.
+  expect((await status(first, { status: "delivered" })).body.trackingNumber).toBe("TR1");
+  expect((await status(first, { status: "returned" })).status).toBe(400);
+  expect((await status(first, { status: "returned", restock: false })).status).toBe(200);
+  expect(await stock()).toEqual([7, 3, 0]);
+
+  await status(second, { status: "shipped" });
+  await status(second, { status: "returned", restock: true });
+  expect(await stock()).toEqual([9, 3, 0]);
+  expect((await status(second, { status: "new" })).status).toBe(409);
+
+  const none = { new: 0, shipped: 0, delivered: 0, cancelled: 0, returned: 0 };
+  await db.execute(`update orders set created_at = now() - interval '10 days' where id = '${first}'`);
+  const { body: summary } = await call("GET", "/orders/summary?days=7");
+  expect(summary).toMatchObject({ current: { ...none, returned: 1 }, previous: { ...none, returned: 1 } });
+  expect(summary.daily.map((d: any) => d.orders)).toEqual([0, 0, 0, 0, 0, 0, 1]);
+});
+
+test("lists, searches and edits orders", async () => {
+  const { id, small, medium, order, status } = await shop();
+  const a = (await order([{ variantId: small.id, quantity: 1 }], { reference: "AMZ-1", customerName: "Sam" })).body;
+  const b = (await order([{ variantId: medium.id, quantity: 1 }], { customerName: "Alex 100%" })).body;
+  await status(a.id, { status: "shipped", trackingNumber: "TRACK9" });
+  const found = async (query: string) =>
+    (await call("GET", `/orders?${query}`)).body.items.map((o: any) => o.number as number);
+
+  expect(await found("")).toEqual([b.number, a.number]);
+  expect(await found(`marketplace=${id}&status=shipped`)).toEqual([a.number]);
+  expect(await found(`marketplace=${await marketplace("Empty")}`)).toEqual([]);
+  expect(await found(`q=%23${b.number}`)).toEqual([b.number]);
+  for (const q of ["amz-1", "sam", "track9", "sh-s"]) expect(await found(`q=${q}`)).toEqual([a.number]);
+  expect(await found("q=%25")).toEqual([b.number]);
+  expect(await found("q=shirt")).toHaveLength(2);
+
+  expect((await call("PATCH", `/orders/${b.id}`, { reference: "amz-1" })).status).toBe(409);
+  expect((await order([{ variantId: small.id, quantity: 1 }], { reference: "AMZ-1" })).status).toBe(409);
+  expect((await call("PATCH", `/orders/${b.id}`, { country: "AE", city: "Dubai" })).body).toMatchObject({
+    country: "AE",
+    city: "Dubai",
+  });
+  expect(await found("q=dubai")).toEqual([b.number]);
+  expect((await call("PATCH", `/orders/${b.id}`, { country: "uae" })).status).toBe(400);
+  expect((await call("PATCH", `/orders/${b.id}`, { status: "cancelled" })).status).toBe(400);
+  expect((await call("GET", `/orders/${crypto.randomUUID()}`)).status).toBe(404);
+});
+
+async function twoPlaces() {
+  const shopId = await marketplace("Shop");
+  const warehouse = await call("POST", "/marketplaces", { name: "Depot", channel: "warehouse", currency: "USD" });
+  const add = async (id: string, change = {}) =>
+    (await call("POST", `/marketplaces/${id}/products`, { ...shirt, ...change })).body;
+  const inShop = await add(shopId);
+  const inDepot = await add(warehouse.body.id, {
+    variants: [{ sku: "sh-s", options: { Size: "S" }, priceCents: 1999, stock: 40, lowStockAt: 20 }],
+  });
+  const move = (quantity: number, from = inDepot.variants[0].id, to = inShop.variants[0].id) =>
+    call("POST", "/transfers", { fromVariantId: from, toVariantId: to, quantity });
+  const summary = async (days = 7) => (await call("GET", `/inventory/summary?days=${days}`)).body;
+  return { shopId, depotId: warehouse.body.id, inShop, inDepot, move, summary };
+}
+
+test("inventory adds up each SKU over every marketplace", async () => {
+  const { shopId, inShop, inDepot, summary } = await twoPlaces();
+  const list = async (query = "") => (await call("GET", `/inventory?${query}`)).body;
+  const all = await list();
+  expect(all.total).toBe(3);
+  expect(all.items.map((i: any) => [i.key, i.units, i.level, i.listings.length])).toEqual([
+    ["sh-s", 50, "ok", 2],
+    ["sh-m", 3, "low", 1],
+    ["sh-l", 0, "out", 1],
+  ]);
+  const keys = async (query: string) => (await list(query)).items.map((i: any) => i.key);
+  expect(await keys("stock=low")).toEqual(["sh-m"]);
+  expect(await keys("q=SH-S")).toEqual(["sh-s"]);
+  expect(await keys("q=%25")).toEqual([]);
+  expect(await keys("q=shirt&pageSize=2&page=2")).toEqual(["sh-l"]);
+
+  expect(await summary()).toMatchObject({
+    places: [
+      { id: shopId, units: 13, before: 0 },
+      { channel: "warehouse", units: 40, before: 0 },
+    ],
+    inTransit: { units: 0, before: 0, transfers: [] },
+    skus: { ok: 1, low: 1, out: 1 },
+  });
+
+  // Yesterday's level is worked out from what has changed since.
+  await db.execute("update stock_movements set created_at = now() - interval '10 days'");
+  await call("POST", `/variants/${inShop.variants[0].id}/stock`, { delta: -3, reason: "sold" });
+  expect((await summary()).places[0]).toMatchObject({ units: 10, before: 13 });
+
+  await call("PATCH", `/products/${inDepot.id}`, { status: "archived" });
+  expect((await list("q=sh-s")).items[0]).toMatchObject({ units: 7, listings: [{ variant: { sku: "SH-S" } }] });
+  expect((await summary()).places[1].units).toBe(0);
+});
+
+test("stock moves between marketplaces and is in transit until received", async () => {
+  const { inShop, inDepot, move, summary } = await twoPlaces();
+  const units = async () => {
+    const { places, inTransit } = await summary();
+    return [...places.map((p: any) => p.units), inTransit.units];
+  };
+  expect((await move(41)).status).toBe(409);
+  expect((await move(0)).status).toBe(400);
+  expect((await move(1, inDepot.variants[0].id, inShop.variants[1].id)).status).toBe(400);
+  expect((await move(1, inShop.variants[0].id, inShop.variants[0].id)).status).toBe(400);
+  expect(await units()).toEqual([13, 40, 0]);
+
+  const first = (await move(15)).body;
+  expect(await units()).toEqual([13, 25, 15]);
+  const finish = (id: string, status: string) => call("POST", `/transfers/${id}/status`, { status });
+  const results = await Promise.all([1, 2, 3].map(() => finish(first.id, "received")));
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409]);
+  expect(await units()).toEqual([28, 25, 0]);
+
+  const second = (await move(5)).body;
+  expect((await finish(second.id, "cancelled")).status).toBe(200);
+  expect(await units()).toEqual([28, 25, 0]);
+
+  // Moving stock isn't selling it.
+  const { body } = await call("GET", "/performance?days=7");
+  expect(body.marketplaces.every((m: any) => m.current.units === 0)).toBe(true);
+
+  const third = (await move(2)).body;
+  await db.execute(`update transfers set created_at = now() - interval '10 days' where id = '${third.id}'`);
+  expect((await summary()).inTransit).toMatchObject({ units: 2, before: 2 });
+  await call("DELETE", `/products/${inShop.id}`);
+  expect((await finish(third.id, "received")).status).toBe(409);
+  expect((await finish(third.id, "cancelled")).status).toBe(200);
+  expect(await units()).toEqual([0, 25, 0]);
+});
+
+test("sales compares revenue and profit per marketplace, one currency at a time", async () => {
+  const id = await marketplace();
+  const { body: product } = await call("POST", `/marketplaces/${id}/products`, {
+    ...shirt,
+    variants: [
+      { sku: "A", options: { Size: "S" }, priceCents: 1000, costCents: 600, stock: 50 },
+      { sku: "B", options: { Size: "M" }, priceCents: 500, stock: 50 },
+    ],
+  });
+  const [a, b] = product.variants;
+  const order = async (items: object[]) => (await call("POST", `/marketplaces/${id}/orders`, { items })).body;
+  const sales = async (query = "") => (await call("GET", `/sales?days=7${query}`)).body;
+
+  await order([{ variantId: a.id, quantity: 1 }]);
+  await db.execute("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
+  await call("PATCH", `/variants/${a.id}`, { costCents: 900 });
+  await order([
+    { variantId: a.id, quantity: 2, priceCents: 1200 },
+    { variantId: b.id, quantity: 1 },
+  ]);
+  await call("POST", `/variants/${b.id}/stock`, { delta: -1, reason: "sold" });
+  const cancelled = await order([{ variantId: a.id, quantity: 9 }]);
+  await call("POST", `/orders/${cancelled.id}/status`, { status: "cancelled" });
+
+  const body = await sales();
+  expect(body).toMatchObject({ currency: "USD", currencies: ["USD"] });
+  expect(body.marketplaces).toEqual([
+    {
+      id,
+      name: "Main store",
+      channel: "other",
+      // B has no cost, so only A counts toward profit.
+      current: { revenue: 3400, units: 4, orders: 2, profit: 600, costedRevenue: 2400 },
+      // The cost at the time, not today's.
+      previous: { revenue: 1000, units: 1, orders: 1, profit: 400, costedRevenue: 1000 },
+    },
+  ]);
+  expect(body.daily).toHaveLength(7);
+  expect(body.daily.at(-1)).toMatchObject({ current: 3400, previous: 0 });
+  expect(body.daily.at(-2)).toMatchObject({ current: 0, previous: 1000 });
+
+  const other = await marketplace("Other");
+  expect((await sales(`&marketplaces=${other}`)).marketplaces).toMatchObject([{ id: other, current: { revenue: 0 } }]);
+  expect((await sales(`&marketplaces=${other},${id}`)).marketplaces).toHaveLength(2);
+  expect((await call("GET", "/sales?marketplaces=nope")).status).toBe(400);
+
+  await call("PATCH", `/variants/${b.id}`, { currency: "AED" });
+  await call("POST", `/variants/${b.id}/stock`, { delta: -1, reason: "sold" });
+  expect((await sales()).currencies).toEqual(["USD", "AED"]);
+  expect((await sales("&currency=AED")).marketplaces[0].current.revenue).toBe(500);
+});
+
+test("campaigns keep each month's budget and compare results with the period before", async () => {
+  const id = await marketplace();
+  const day = async (n: number) => {
+    const { rows } = await db.execute<{ d: string }>(`select to_char((now() at time zone '${timeZone}')::date - ${n}, 'YYYY-MM-DD') as d`);
+    return rows[0]!.d;
+  };
+  const { rows } = await db.execute<{ m: string }>(
+    `select to_char(date_trunc('month', now() at time zone '${timeZone}') - n * interval '1 month', 'YYYY-MM') as m from generate_series(0, 5) n`,
+  );
+  const months = rows.map((r) => r.m);
+  const make = (name: string, currency = "USD") =>
+    call("POST", `/marketplaces/${id}/campaigns`, { name, currency, budget: { month: months[3], cents: 10000 } });
+  const campaign = (await make("Core")).body;
+  expect((await make("CORE")).status).toBe(409);
+  const enter = (date: string, spendCents: number) =>
+    call("PUT", `/campaigns/${campaign.id}/days/${date}`, { spendCents, salesCents: spendCents * 4, clicks: 10, conversions: 1 });
+  const ads = async (query = "") => (await call("GET", `/advertising?days=7${query}`)).body;
+
+  await call("PATCH", `/campaigns/${campaign.id}`, { budget: { month: months[0], cents: 25000 }, status: "paused" });
+  await enter(await day(0), 999);
+  await enter(await day(0), 500);
+  await enter(await day(7), 300);
+  expect((await enter(await day(-2), 1)).status).toBe(400);
+  expect((await call("GET", `/campaigns/${campaign.id}/days/${await day(0)}`)).body.spendCents).toBe(500);
+  expect((await call("GET", `/campaigns/${campaign.id}/days/${await day(3)}`)).body.spendCents).toBe(0);
+
+  const body = await ads();
+  expect(body.months.map((m: any) => m.budget)).toEqual([0, 0, 10000, 10000, 10000, 25000]);
+  expect(body.months.reduce((n: number, m: any) => n + m.spend, 0)).toBe(800);
+  expect(body.campaigns).toMatchObject([
+    {
+      name: "Core",
+      status: "paused",
+      marketplace: { id, name: "Main store" },
+      budget: 25000,
+      current: { spend: 500, sales: 2000, clicks: 10, conversions: 1 },
+      previous: { spend: 300, sales: 1200, clicks: 10, conversions: 1 },
+    },
+  ]);
+  await make("Abroad", "AED");
+  expect((await ads()).campaigns).toHaveLength(1);
+  expect((await ads("&currency=AED")).campaigns.map((c: any) => c.name)).toEqual(["Abroad"]);
+  expect((await ads(`&marketplaces=${crypto.randomUUID()}`))).toMatchObject({ currency: null, campaigns: [] });
+
+  expect((await call("DELETE", `/marketplaces/${id}`)).body.message).toContain("ad campaigns");
+  expect((await call("DELETE", `/campaigns/${campaign.id}`)).status).toBe(204);
+  expect((await enter(await day(0), 1)).status).toBe(404);
+});
+
+test("growth compares two periods, lists what moved, and covers twelve months", async () => {
+  const id = await marketplace();
+  const add = async (name: string) =>
+    (await call("POST", `/marketplaces/${id}/products`, { name, variants: [{ sku: name, priceCents: 1000, stock: 90 }] }))
+      .body.variants[0].id as string;
+  const [up, down, flat] = [await add("Up"), await add("Down"), await add("Flat")];
+  const sell = (variant: string, delta: number) =>
+    call("POST", `/variants/${variant}/stock`, { delta: -delta, reason: "sold" });
+
+  await sell(down, 5);
+  await sell(flat, 1);
+  await db.execute("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
+  await sell(up, 3);
+  await sell(down, 1);
+  await sell(flat, 1);
+
+  const { body } = await call("GET", "/growth?days=7");
+  expect(body).toMatchObject({
+    currency: "USD",
+    current: { revenue: 5000, units: 5, orders: 3 },
+    previous: { revenue: 6000, units: 6, orders: 2 },
+    growing: [{ name: "Up", current: 3000, previous: 0, marketplace: { id, name: "Main store" } }],
+    slowing: [{ name: "Down", current: 1000, previous: 5000 }],
+  });
+  expect(body.growing).toHaveLength(1);
+  expect(body.months).toHaveLength(12);
+  expect(body.months.reduce((n: number, m: any) => n + m.revenue, 0)).toBe(11000);
+  expect(new Set(body.months.map((m: any) => m.month)).size).toBe(12);
+
+  const none = (await call("GET", `/growth?marketplaces=${await marketplace("Other")}`)).body;
+  expect(none).toMatchObject({ current: { revenue: 0 }, growing: [], slowing: [] });
+});
+
+test("reports give the rows behind the figures", async () => {
+  const id = await marketplace();
+  const { body: product } = await call("POST", `/marketplaces/${id}/products`, {
+    name: "Cap",
+    variants: [{ sku: "CAP", priceCents: 1050, costCents: 600, stock: 10 }],
+  });
+  const place = (body: object) =>
+    call("POST", `/marketplaces/${id}/orders`, { items: [{ variantId: product.variants[0].id, quantity: 2 }], ...body });
+  const { body: order } = await place({ reference: "A-1", country: "AE" });
+  const { body: cancelled } = await place({});
+  await call("POST", `/orders/${cancelled.id}/status`, { status: "cancelled" });
+  const report = async (name: string) => {
+    const { columns, rows } = (await call("GET", `/reports/${name}?days=7`)).body;
+    return rows.map((row: unknown[]) => Object.fromEntries(columns.map((c: string, i: number) => [c, row[i]])));
+  };
+
+  expect(await report("sales")).toMatchObject([
+    { SKU: "CAP", Order: order.number, Units: 2, "Unit price": 10.5, Revenue: 21, "Gross profit": 9 },
+  ]);
+  expect(await report("orders")).toMatchObject([
+    { Order: cancelled.number, Status: "cancelled" },
+    { Order: order.number, Status: "pending", "Marketplace order number": "A-1", Units: 2, Total: 21 },
+  ]);
+  expect(await report("inventory")).toMatchObject([{ SKU: "CAP", Stock: 8, "Value at selling price": 84 }]);
+
+  // An empty report still has its headings.
+  const empty = (await call("GET", "/reports/advertising")).body;
+  expect(empty.rows).toEqual([]);
+  expect(empty.columns).toContain("Ad spend");
+  expect((await call("GET", "/reports/nope")).status).toBe(400);
+});
+
+test("settings start with defaults and change one at a time", async () => {
+  const defaults = { name: "Test Co", logo: null, currency: "USD", country: "", lowStockAt: 5, targetRoas: 300 };
+  const settings = async () => (await call("GET", "/me")).body.workspace;
+  expect(await settings()).toMatchObject(defaults);
+  await call("PATCH", "/workspace", { currency: "AED" });
+  expect((await call("PATCH", "/workspace", { lowStockAt: 12 })).body).toMatchObject({
+    ...defaults,
+    currency: "AED",
+    lowStockAt: 12,
+  });
+  expect((await call("PATCH", "/workspace", { targetRoas: 50 })).status).toBe(400);
+  expect((await call("PATCH", "/workspace", { logo: "https://example.com/a.png" })).status).toBe(400);
+  expect((await call("PATCH", "/workspace", { nextOrderNumber: 1 })).status).toBe(400);
+  expect((await call("PATCH", "/workspace", {})).status).toBe(400);
+
+  // A SKU added without a low stock level takes the one set here.
+  const { body: product } = await call("POST", `/marketplaces/${await marketplace()}/products`, {
+    name: "Cap",
+    variants: [
+      { sku: "A", options: {}, priceCents: 1 },
+    ],
+  });
+  expect(product.variants[0].lowStockAt).toBe(12);
+});
+
+test("signs out other browsers but not this one", async () => {
+  const token = () => `logix_session=${crypto.randomUUID()}`;
+  const other = token();
+  await db.execute(`insert into sessions (token_hash, user_id, expires_at)
+    select encode(sha256('${other.split("=")[1]}'), 'hex'), id, now() + interval '1 day' from users`);
+  expect((await call("GET", "/auth/me", undefined, other)).status).toBe(200);
+  const { others } = (await call("GET", "/auth/sessions")).body;
+  expect(others).toBeGreaterThan(0);
+  expect((await call("DELETE", "/auth/sessions")).status).toBe(204);
+  expect((await call("GET", "/auth/me", undefined, other)).status).toBe(401);
+  expect((await call("GET", "/auth/sessions")).body).toEqual({ others: 0 });
+});
+
+/** Opens an account with its own workspace, and returns its cookie. */
+async function signUp(email: string, workspace = email) {
+  const payload = { name: "Someone", email, password: "test-password-1", workspace };
+  return sessionCookie(await app.inject({ method: "POST", url: "/auth/signup", payload }));
+}
+
+/** Invites someone new to the test workspace with these permissions, and returns their cookie and ids. */
+async function member(email: string, permissions: string[]) {
+  const { body: role } = await call("POST", "/roles", { name: `Role of ${email}`, permissions });
+  const { body: invite } = await call("POST", "/invites", { email, roleId: role.id });
+  const payload = { token: invite.token, name: "Mem Ber", password: "test-password-1" };
+  const res = await app.inject({ method: "POST", url: "/invites/accept", payload });
+  expect(res.statusCode).toBe(204);
+  const as = sessionCookie(res);
+  return { as, roleId: role.id as string, id: (await call("GET", "/me", undefined, as)).body.user.id as string };
+}
+
+test("nothing of one workspace can be reached from another", async () => {
+  const id = await marketplace("Secret place");
+  const second = await marketplace("Secret place two");
+  const { body: product } = await call("POST", `/marketplaces/${id}/products`, shirt);
+  const { body: copy } = await call("POST", `/marketplaces/${second}/products`, shirt);
+  const variant = product.variants[0].id;
+  const { body: order } = await call("POST", `/marketplaces/${id}/orders`, { items: [{ variantId: variant, quantity: 1 }] });
+  const { body: transfer } = await call("POST", "/transfers", {
+    fromVariantId: variant,
+    toVariantId: copy.variants[0].id,
+    quantity: 1,
+  });
+  const budget = { month: "2026-01", cents: 100 };
+  const { body: campaign } = await call("POST", `/marketplaces/${id}/campaigns`, { name: "Secret ad", currency: "USD", budget });
+  const { body: role } = await call("POST", "/roles", { name: "Secret role", permissions: [] });
+  const { body: invite } = await call("POST", "/invites", { email: "secret@example.com", roleId: role.id });
+  const ids: Record<string, string> = {
+    marketplaces: id, products: product.id, variants: variant, orders: order.id,
+    transfers: transfer.id, campaigns: campaign.id, roles: role.id, invites: invite.id,
+  };
+
+  const outsider = await signUp("outsider@example.com");
+  // Every address there is, so that a new route is covered too.
+  expect(routes.length).toBeGreaterThan(50);
+  for (const { method, url } of routes) {
+    const subject = url.match(/^\/(\w+)\/:id/)?.[1];
+    if (subject) {
+      const path = url.replace(":id", ids[subject]!).replace(":date", "2026-01-01");
+      expect([method, url, (await call(method, path, method === "GET" ? undefined : {}, outsider)).status]).toEqual([method, url, 404]);
+    } else if (method === "GET" && !url.includes(":")) {
+      const { body } = await call("GET", url, undefined, outsider);
+      expect([url, /secret|Shirt|SH-S|owner@/i.test(JSON.stringify(body))]).toEqual([url, false]);
+    }
+  }
+  for (const name of ["sales", "orders", "inventory", "advertising"]) {
+    expect((await call("GET", `/reports/${name}`, undefined, outsider)).body.rows).toEqual([]);
+  }
+  // Naming another workspace's marketplace in a filter finds nothing either.
+  for (const url of [`/products?marketplace=${id}`, `/orders?marketplace=${id}`]) {
+    expect((await call("GET", url, undefined, outsider)).body.total).toBe(0);
+  }
+  for (const url of [`/sales?marketplaces=${id}`, `/growth?marketplaces=${id}`, `/advertising?marketplaces=${id}`]) {
+    expect(JSON.stringify((await call("GET", url, undefined, outsider)).body)).not.toContain(id);
+  }
+  expect((await call("GET", `/reports/inventory?marketplaces=${id}`, undefined, outsider)).body.rows).toEqual([]);
+
+  // Nor can its things be named in a request.
+  const own = (await call("POST", "/marketplaces", { name: "Secret place", currency: "USD" }, outsider)).body.id;
+  const { body: theirs } = await call("POST", `/marketplaces/${own}/products`, shirt, outsider);
+  const move = { fromVariantId: variant, toVariantId: theirs.variants[0].id, quantity: 1 };
+  expect((await call("POST", "/transfers", move, outsider)).status).toBe(404);
+  const items = [{ variantId: variant, quantity: 1 }];
+  expect((await call("POST", `/marketplaces/${own}/orders`, { items }, outsider)).status).toBe(400);
+  expect((await call("POST", "/invites", { email: "x@example.com", roleId: role.id }, outsider)).status).toBe(404);
+
+  // Each workspace counts its own orders.
+  const first = { items: [{ variantId: theirs.variants[0].id, quantity: 1 }] };
+  expect((await call("POST", `/marketplaces/${own}/orders`, first, outsider)).body.number).toBe(1001);
+  expect((await call("GET", "/marketplaces")).body).toHaveLength(2);
+});
+
+test("a role only allows what it says", async () => {
+  const id = await marketplace();
+  const { body: product } = await call("POST", `/marketplaces/${id}/products`, {
+    name: "Cap",
+    variants: [{ sku: "CAP", priceCents: 1000, costCents: 600, stock: 10 }],
+  });
+  const variant = product.variants[0].id;
+  await call("POST", `/variants/${variant}/stock`, { delta: -1, reason: "sold" });
+  const staff = await member("staff@example.com", ["products.manage", "reports.download"]);
+  const as = (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object) => call(method, url, body, staff.as);
+
+  // What a permission needs comes with it.
+  expect((await as("GET", "/me")).body.permissions).toEqual(["products.view", "products.manage", "reports.download"]);
+  for (const url of ["/orders", "/sales", "/growth", "/advertising", "/members", "/roles", "/invites"]) {
+    expect([url, (await as("GET", url)).status]).toEqual([url, 403]);
+  }
+  expect((await as("POST", `/variants/${variant}/stock`, { delta: 1, reason: "received" })).status).toBe(403);
+  expect((await as("POST", "/marketplaces", { name: "X", currency: "USD" })).status).toBe(403);
+  expect((await as("PATCH", "/workspace", { name: "Mine" })).status).toBe(403);
+
+  // Costs and revenue are left out, and saving doesn't clear a cost they couldn't see.
+  for (const url of [`/products/${product.id}`, "/products", "/inventory", "/dashboard", "/movements"]) {
+    const text = JSON.stringify((await as("GET", url)).body);
+    expect([url, text.includes('"costCents":600')]).toEqual([url, false]);
+    expect(text).toContain("CAP");
+  }
+  expect((await as("GET", `/products/${product.id}/performance`)).body.current).toMatchObject({ units: 1, revenue: [] });
+  expect((await as("GET", "/performance")).body.marketplaces[0].current.revenue).toEqual([]);
+  expect((await as("PATCH", `/variants/${variant}`, { priceCents: 1100, costCents: null })).status).toBe(200);
+  expect((await call("GET", `/products/${product.id}`)).body.variants[0]).toMatchObject({ priceCents: 1100, costCents: 600 });
+
+  expect((await as("GET", "/reports/inventory")).body.columns).not.toContain("Unit cost");
+  expect((await as("GET", "/reports/sales")).status).toBe(403);
+
+  // A change to the role counts from the next request.
+  await call("PATCH", `/roles/${staff.roleId}`, { permissions: ["orders.view"] });
+  expect((await as("GET", "/orders")).status).toBe(200);
+  expect((await as("GET", "/products")).status).toBe(403);
+  const [listed] = (await as("GET", "/marketplaces")).body;
+  expect(listed).toMatchObject({ name: "Main store", units: 0, values: [] });
+
+  await call("DELETE", `/members/${staff.id}`);
+  expect((await as("GET", "/orders")).status).toBe(403);
+  expect((await as("GET", "/me")).body).toMatchObject({ workspace: null, permissions: [] });
+});
+
+test("nobody can give themselves or others more than they have", async () => {
+  const { body: all } = await call("GET", "/roles");
+  expect(all.slice(0, 5).map((r: any) => r.name)).toEqual(["Owner", "Admin", "Manager", "Staff", "Viewer"]);
+  const ownerRole = all[0].id;
+  const admin = all[1].id;
+  const me = (await call("GET", "/me")).body.user.id;
+  const lead = await member("lead@example.com", ["members.manage", "orders.view"]);
+  const other = await member("other@example.com", ["orders.view"]);
+  const as = (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object) => call(method, url, body, lead.as);
+
+  for (const roleId of [ownerRole, admin]) {
+    expect((await as("PATCH", `/members/${other.id}`, { roleId })).status).toBe(403);
+    expect((await as("POST", "/invites", { email: "new@example.com", roleId })).status).toBe(403);
+  }
+  expect((await as("PATCH", `/members/${lead.id}`, { roleId: admin })).status).toBe(409);
+  expect((await as("PATCH", `/roles/${lead.roleId}`, { permissions: ["sales.view"] })).status).toBe(409);
+  expect((await as("PATCH", `/roles/${other.roleId}`, { permissions: ["sales.view"] })).status).toBe(403);
+  expect((await as("POST", "/roles", { name: "Big", permissions: ["sales.view"] })).status).toBe(403);
+  expect((await as("DELETE", `/roles/${admin}`)).status).toBe(403);
+  expect((await as("DELETE", `/members/${me}`)).status).toBe(403);
+  // What they do have, they can pass on.
+  expect((await as("PATCH", `/members/${other.id}`, { roleId: lead.roleId })).status).toBe(204);
+
+  expect((await call("PATCH", `/roles/${ownerRole}`, { permissions: [] })).status).toBe(409);
+  expect((await call("DELETE", `/members/${me}`)).status).toBe(409);
+  expect((await call("DELETE", `/roles/${lead.roleId}`)).body.message).toContain("Members still have this role");
+  expect((await call("POST", "/roles", { name: "ADMIN", permissions: [] })).status).toBe(409);
+  expect((await call("POST", "/roles", { name: "X", permissions: ["everything"] })).status).toBe(400);
+});
+
+test("an invite works once, for the person it is for", async () => {
+  const { body: roles } = await call("GET", "/roles");
+  const roleId = roles.find((r: any) => r.name === "Viewer").id;
+  const invite = async (email: string) => (await call("POST", "/invites", { email, roleId })).body.token as string;
+  const accept = (body: object, as = "") =>
+    app.inject({ method: "POST", url: "/invites/accept", payload: body, headers: { cookie: as } });
+
+  const old = await invite("new@example.com");
+  const token = await invite("New@Example.com");
+  expect((await call("POST", "/invites/open", { token: old }, "")).status).toBe(404);
+  expect((await call("POST", "/invites/open", { token }, "")).body).toEqual({
+    email: "new@example.com", workspace: "Test Co", role: "Viewer", hasAccount: false, signedIn: false,
+  });
+  expect((await accept({ token, name: "New", password: "short" })).statusCode).toBe(400);
+  expect((await accept({ token, name: "New", password: "test-password-1" })).statusCode).toBe(204);
+  expect((await accept({ token, name: "New", password: "test-password-1" })).statusCode).toBe(404);
+  expect((await call("POST", "/invites", { email: "new@example.com", roleId })).status).toBe(409);
+
+  // Someone with an account joins with its password, or while signed in, and can go back and forth.
+  const theirs = await signUp("both@example.com", "Their own");
+  const second = await invite("both@example.com");
+  expect((await accept({ token: second, password: "wrong" })).statusCode).toBe(400);
+  // Being signed in as someone else isn't enough.
+  expect((await accept({ token: second }, cookie)).statusCode).toBe(400);
+  const joined = sessionCookie(await accept({ token: second }, theirs));
+  const me = async () => (await call("GET", "/me", undefined, joined)).body;
+  expect(await me()).toMatchObject({ workspace: { name: "Test Co" }, role: { name: "Viewer" } });
+  const own = (await me()).workspaces.find((w: any) => w.name === "Their own").id;
+  expect((await call("POST", "/workspace/switch", { id: own }, joined)).status).toBe(204);
+  expect(await me()).toMatchObject({ workspace: { name: "Their own" }, role: { isOwner: true } });
+  // The other browser stayed where it was.
+  expect((await call("GET", "/me", undefined, theirs)).body.workspace.name).toBe("Their own");
+  const notTheirs = (await call("GET", "/me", undefined, await signUp("third@example.com"))).body.workspace.id;
+  expect((await call("POST", "/workspace/switch", { id: notTheirs }, joined)).status).toBe(404);
+
+  const late = await invite("late@example.com");
+  await db.execute("update invites set expires_at = now() - interval '1 minute'");
+  expect((await accept({ token: late, name: "Late", password: "test-password-1" })).statusCode).toBe(404);
+});
+
+test("sign-up can be closed", async () => {
+  process.env.ALLOW_SIGNUP = "false";
+  try {
+    const payload = { name: "A", email: "closed@example.com", password: "test-password-1", workspace: "A" };
+    expect((await call("POST", "/auth/signup", payload, "")).status).toBe(403);
+    expect((await call("POST", "/workspaces", { name: "Another" })).status).toBe(403);
+    expect((await call("GET", "/auth/status", undefined, "")).body.canSignUp).toBe(false);
+  } finally {
+    delete process.env.ALLOW_SIGNUP;
+  }
 });

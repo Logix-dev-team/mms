@@ -1,30 +1,39 @@
 import { eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import { checkPassword, createGuard, endSession, hashPassword, publicUser, startSession } from "../auth.ts";
+import { checkPassword, createGuard, endSession, hashPassword, otherSessions, publicUser, startSession } from "../auth.ts";
 import type { Db } from "../db/index.ts";
 import { sessions, users } from "../db/schema.ts";
 import { conflict, HttpError } from "../errors.ts";
-import { accountSetup, login, passwordChange, profileUpdate } from "../schemas.ts";
+import { login, passwordChange, profileUpdate, signUp } from "../schemas.ts";
+import { createWorkspace, signUpIsOpen } from "../workspaces.ts";
 
 export const authRoutes =
   (db: Db): FastifyPluginAsyncZod =>
   async (app) => {
     const guard = createGuard();
-    const open = { config: { public: true } };
+    const open = { config: { access: "public" } } as const;
+    const account = { config: { access: "account" } } as const;
 
-    /** What the sign-in page needs: who is signed in, and whether the first account still has to be made. */
-    app.get("/auth/status", open, async (req) => ({ user: req.user, needsSetup: !(await db.$count(users)) }));
+    /** What the sign-in page needs. With no accounts at all, it starts with opening one. */
+    app.get("/auth/status", open, async (req) => {
+      const isFirst = !(await db.$count(users));
+      return { user: req.user, isFirst, canSignUp: isFirst || signUpIsOpen() };
+    });
 
-    /** Creates the first account. Closed as soon as one exists. */
-    app.post("/auth/setup", { ...open, schema: { body: accountSetup } }, async (req, reply) => {
-      const { name, email, password } = req.body;
+    /** Opens an account with a workspace of its own. The first one can always be opened. */
+    app.post("/auth/signup", { ...open, schema: { body: signUp } }, async (req, reply) => {
+      const { name, email, password, workspace } = req.body;
+      if (!signUpIsOpen() && (await db.$count(users))) {
+        throw new HttpError(403, "New accounts are by invitation only. Ask someone in your team to invite you.");
+      }
       const passwordHash = await hashPassword(password);
       const user = await db.transaction(async (tx) => {
-        // Makes two simultaneous requests take turns, so only one can be first.
+        // Makes simultaneous requests take turns, so that only one can be first when sign-up is closed.
         await tx.execute(sql`lock table ${users} in share row exclusive mode`);
-        if (await tx.$count(users)) throw conflict("An account already exists. Sign in instead.");
+        if (!signUpIsOpen() && (await tx.$count(users))) throw conflict("An account already exists. Sign in instead.");
         const [row] = await tx.insert(users).values({ name, email, passwordHash }).returning(publicUser);
-        await startSession(tx, reply, row!.id);
+        const { id } = await createWorkspace(tx, workspace, row!.id);
+        await startSession(tx, reply, row!.id, id);
         return row;
       });
       return reply.code(201).send(user);
@@ -47,15 +56,23 @@ export const authRoutes =
       return reply.code(204).send();
     });
 
-    app.get("/auth/me", async (req) => req.user);
+    app.get("/auth/me", account, async (req) => req.user);
 
-    app.patch("/auth/me", { schema: { body: profileUpdate } }, async (req) => {
+    app.patch("/auth/me", { ...account, schema: { body: profileUpdate } }, async (req) => {
       const [row] = await db.update(users).set(req.body).where(eq(users.id, req.user!.id)).returning(publicUser);
       return row;
     });
 
+    app.get("/auth/sessions", account, async (req) => ({ others: await db.$count(sessions, otherSessions(req)) }));
+
+    /** Signs out everywhere but here. */
+    app.delete("/auth/sessions", account, async (req, reply) => {
+      await db.delete(sessions).where(otherSessions(req));
+      return reply.code(204).send();
+    });
+
     /** Signs out everywhere else, in case the old password was known to someone. */
-    app.post("/auth/password", { schema: { body: passwordChange } }, async (req, reply) => {
+    app.post("/auth/password", { ...account, schema: { body: passwordChange } }, async (req, reply) => {
       const { id, email } = req.user!;
       guard.attempt(email);
       const [row] = await db.select().from(users).where(eq(users.id, id));
@@ -67,7 +84,7 @@ export const authRoutes =
       await db.transaction(async (tx) => {
         await tx.update(users).set({ passwordHash }).where(eq(users.id, id));
         await tx.delete(sessions).where(eq(sessions.userId, id));
-        await startSession(tx, reply, id);
+        await startSession(tx, reply, id, req.membership?.workspace.id);
       });
       return reply.code(204).send();
     });

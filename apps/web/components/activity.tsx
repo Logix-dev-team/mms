@@ -12,6 +12,8 @@ export const reasonText: Record<Reason, string> = {
   returned: "Returned",
   damaged: "Damaged or lost",
   correction: "Counted",
+  cancelled: "Order cancelled",
+  transferred: "Moved",
 };
 
 export const signed = (delta: number) => `${delta > 0 ? "+" : "−"}${number(Math.abs(delta))}`;
@@ -27,7 +29,7 @@ export function VariantLabel({
     <div className="flex min-w-0 items-center gap-3">
       <Thumb src={variantImage(product, variant)} name={product.name} className="size-10" />
       <div className="min-w-0">
-        <Link href={`/products/${product.id}`} className="block truncate font-medium hover:underline">
+        <Link href={`/portal/products/${product.id}`} className="block truncate font-medium hover:underline">
           {product.name}
         </Link>
         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">

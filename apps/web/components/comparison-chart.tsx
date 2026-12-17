@@ -1,6 +1,5 @@
 "use client";
 
-import { ChartColumnIncreasing } from "lucide-react";
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, LabelList, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
@@ -8,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { compact, money, number } from "@/lib/format";
 import type { Currency, Money } from "@/lib/types";
+import { useCan } from "./me-provider";
 import { Dropdown } from "./shared";
 
 const metrics = [
@@ -22,7 +22,8 @@ export type Channel = { name: string; units: number; sales: number; revenue: Mon
 
 /** Compares marketplaces by one measure at a time. Revenue is compared within one currency. */
 export function ComparisonChart({ channels, currencies }: { channels: Channel[]; currencies: Currency[] }) {
-  const [metric, setMetric] = useState<(typeof metrics)[number]["key"]>("revenue");
+  const seesRevenue = useCan()("sales.view");
+  const [metric, setMetric] = useState<(typeof metrics)[number]["key"]>(seesRevenue ? "revenue" : "units");
   const [picked, setPicked] = useState<Currency>();
   const currency = picked && currencies.includes(picked) ? picked : currencies[0];
 
@@ -40,9 +41,7 @@ export function ComparisonChart({ channels, currencies }: { channels: Channel[];
   return (
     <Card>
       <CardHeader className="flex flex-wrap items-center justify-between gap-3">
-        <CardTitle className="flex items-center gap-2">
-          <ChartColumnIncreasing aria-hidden className="size-5 text-link" /> Marketplace comparison
-        </CardTitle>
+        <CardTitle>Marketplace comparison</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           {metric === "revenue" && currencies.length > 1 && (
             <Dropdown
@@ -53,8 +52,8 @@ export function ComparisonChart({ channels, currencies }: { channels: Channel[];
               onValueChange={(c) => setPicked(c as Currency)}
             />
           )}
-          <div role="group" aria-label="Compare by" className="flex rounded-full border bg-background p-0.5">
-            {metrics.map((m) => (
+          <div role="group" aria-label="Compare by" className="flex rounded-lg border bg-background p-0.5">
+            {metrics.filter((m) => seesRevenue || m.key !== "revenue").map((m) => (
               <Button
                 key={m.key}
                 size="sm"
@@ -78,16 +77,10 @@ export function ComparisonChart({ channels, currencies }: { channels: Channel[];
             {/* Each bar keeps room for its label; narrow screens scroll. */}
             <ChartContainer
               style={{ minWidth: shown.length * 88 + 48 }}
-              config={{ value: { label, color: "var(--primary)" } }}
+              config={{ value: { label, color: "#3f5fd6" } }}
               className="aspect-auto h-80 w-full text-[13px]"
             >
               <BarChart data={shown} margin={{ top: 28, right: 4, left: 0 }} accessibilityLayer>
-                <defs>
-                  <linearGradient id="comparison-bar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#5ba8ff" />
-                    <stop offset="1" stopColor="#2b80e6" />
-                  </linearGradient>
-                </defs>
                 <CartesianGrid vertical={false} />
                 <XAxis
                   dataKey="name"
@@ -120,9 +113,9 @@ export function ComparisonChart({ channels, currencies }: { channels: Channel[];
                 <Bar
                   dataKey="value"
                   isAnimationActive={false}
-                  fill="url(#comparison-bar)"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={120}
+                  fill="var(--color-value)"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={56}
                 >
                   <LabelList
                     dataKey="value"

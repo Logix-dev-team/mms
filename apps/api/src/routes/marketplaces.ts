@@ -1,5 +1,6 @@
 import { and, count, desc, eq, ne, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import { can, workspaceOf } from "../access.ts";
 import type { Db } from "../db/index.ts";
 import { marketplaces, products, variants } from "../db/schema.ts";
 import { notFound } from "../errors.ts";
@@ -45,26 +46,32 @@ function withTotals(db: Db) {
 export const marketplaceRoutes =
   (db: Db): FastifyPluginAsyncZod =>
   async (app) => {
-    app.get("/marketplaces", () => withTotals(db));
+    app.get("/marketplaces", { config: { access: "member" } }, async (req) => {
+      const rows = await withTotals(db).where(eq(marketplaces.workspaceId, workspaceOf(req).id));
+      // Every form and filter needs the names, but the stock is for those who may see it.
+      return can(req, "products.view")
+        ? rows
+        : rows.map((m) => ({ ...m, productCount: 0, variantCount: 0, units: 0, values: [], lowCount: 0, outCount: 0 }));
+    });
 
-    app.get("/marketplaces/:id", { schema: { params: idParams } }, async (req) => {
+    app.get("/marketplaces/:id", { config: { access: "products.view" }, schema: { params: idParams } }, async (req) => {
       const [row] = await withTotals(db).where(eq(marketplaces.id, req.params.id));
       if (!row) throw notFound("Marketplace");
       return row;
     });
 
-    app.post("/marketplaces", { schema: { body: marketplaceCreate } }, async (req, reply) => {
-      const [row] = await db.insert(marketplaces).values(req.body).returning();
+    app.post("/marketplaces", { config: { access: "marketplaces.manage" }, schema: { body: marketplaceCreate } }, async (req, reply) => {
+      const [row] = await db.insert(marketplaces).values({ ...req.body, workspaceId: workspaceOf(req).id }).returning();
       return reply.code(201).send(row);
     });
 
-    app.patch("/marketplaces/:id", { schema: { params: idParams, body: marketplaceUpdate } }, async (req) => {
+    app.patch("/marketplaces/:id", { config: { access: "marketplaces.manage" }, schema: { params: idParams, body: marketplaceUpdate } }, async (req) => {
       const [row] = await db.update(marketplaces).set(req.body).where(eq(marketplaces.id, req.params.id)).returning();
       if (!row) throw notFound("Marketplace");
       return row;
     });
 
-    app.delete("/marketplaces/:id", { schema: { params: idParams } }, async (req, reply) => {
+    app.delete("/marketplaces/:id", { config: { access: "marketplaces.manage" }, schema: { params: idParams } }, async (req, reply) => {
       const rows = await db.delete(marketplaces).where(eq(marketplaces.id, req.params.id)).returning();
       if (!rows.length) throw notFound("Marketplace");
       return reply.code(204).send();

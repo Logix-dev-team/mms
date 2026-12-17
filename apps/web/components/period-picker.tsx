@@ -1,7 +1,6 @@
 "use client";
 
 import { CalendarDays, ChevronDown } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -11,27 +10,25 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { periods } from "@/lib/period";
+import { useAddress } from "@/lib/use-address";
 
 /** Sets ?days= on the current page. `dates` comes from the server, so both renders agree on today. */
 export function PeriodPicker({ days, dates }: { days: number; dates: string }) {
-  const router = useRouter();
-  const pathname = usePathname();
+  const { set } = useAddress();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" className="h-12 justify-start gap-3 rounded-xl text-left">
-          <CalendarDays className="size-5" aria-hidden />
-          <span>
-            <span className="block leading-tight font-semibold">Last {days} days</span>
-            <span className="block text-[13px] leading-tight font-normal text-muted-foreground">{dates}</span>
-          </span>
-          <ChevronDown className="ml-2" aria-hidden />
+        <Button variant="outline" className="h-10 justify-start gap-2.5 px-3">
+          <CalendarDays aria-hidden />
+          <span>Last {days} days</span>
+          <span className="font-normal text-muted-foreground">{dates}</span>
+          <ChevronDown className="text-muted-foreground" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuRadioGroup
           value={String(days)}
-          onValueChange={(value) => router.push(value === "30" ? pathname : `${pathname}?days=${value}`)}
+          onValueChange={(value) => set("days", value === "30" ? "" : value)}
         >
           {periods.map((n) => (
             <DropdownMenuRadioItem key={n} value={String(n)}>

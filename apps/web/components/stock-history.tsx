@@ -1,6 +1,5 @@
 "use client";
 
-import { History } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +20,8 @@ const tone: Record<Reason, string> = {
   sold: "bg-accent text-link",
   damaged: "bg-out-soft text-destructive",
   correction: "bg-low-soft text-low-text",
+  cancelled: "bg-secondary text-foreground",
+  transferred: "bg-secondary text-foreground",
 };
 
 /** A product's latest stock changes. `limit` is how many were asked for, so a full list may not be everything. */
@@ -30,17 +31,15 @@ export function StockHistory({ movements, limit }: { movements: Movement[]; limi
   return (
     <Card className="gap-3 pb-2">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <History aria-hidden className="size-5 text-link" /> Stock history
-        </CardTitle>
+        <CardTitle>Stock history</CardTitle>
       </CardHeader>
       {movements.length === 0 ? (
         <CardContent className="pb-3 text-muted-foreground">Stock changes will be listed here.</CardContent>
       ) : (
         <div className={cn("px-2", all && "max-h-128 overflow-y-auto")}>
           <Table>
-            <TableHeader className="bg-secondary">
-              <TableRow className="hover:bg-transparent [&>th]:font-semibold [&>th]:text-foreground">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
                 <TableHead>SKU</TableHead>
                 <TableHead>What happened</TableHead>
                 <TableHead className="text-right">Change</TableHead>

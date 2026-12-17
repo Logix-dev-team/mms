@@ -4,9 +4,9 @@ export type Currency = (typeof currencies)[number];
 export type Money = { currency: Currency; cents: number };
 
 export type Status = "draft" | "active" | "archived";
-export type Reason = "initial" | "received" | "sold" | "returned" | "damaged" | "correction";
+export type Reason = "initial" | "received" | "sold" | "returned" | "damaged" | "correction" | "cancelled" | "transferred";
 
-export type Channel = "amazon" | "noon" | "shopify" | "website" | "other";
+export type Channel = "amazon" | "noon" | "shopify" | "website" | "warehouse" | "other";
 
 export type Marketplace = {
   id: string;
@@ -83,9 +83,184 @@ export type RestockItem = {
   marketplace: Pick<Marketplace, "id" | "name">;
 };
 
+/** One SKU with everywhere it is kept. */
+export type InventoryItem = {
+  key: string;
+  units: number;
+  level: "ok" | "low" | "out";
+  listings: { variant: Variant; product: ProductSummary }[];
+};
+
+export type Transfer = { id: string; sku: string; fromName: string; toName: string; quantity: number; createdAt: string };
+
+/** `before` is the units when the period began. */
+export type InventorySummary = {
+  places: (Pick<Marketplace, "id" | "name" | "channel"> & { units: number; before: number })[];
+  inTransit: { units: number; before: number; transfers: Transfer[] };
+  /** How many SKUs have each stock level. */
+  skus: Record<"ok" | "low" | "out", number>;
+};
+
+export type OrderStatus = "new" | "shipped" | "delivered" | "cancelled" | "returned";
+
+export type OrderItem = {
+  id: string;
+  /** Null once the variant has been deleted. */
+  variantId: string | null;
+  productName: string;
+  sku: string;
+  variantName: string;
+  quantity: number;
+  priceCents: number;
+};
+
+export type Order = {
+  id: string;
+  number: number;
+  /** The marketplace's own order number, or empty. */
+  reference: string;
+  status: OrderStatus;
+  customerName: string;
+  customerPhone: string;
+  /** Two-letter code, or empty. */
+  country: string;
+  city: string;
+  address: string;
+  trackingNumber: string;
+  note: string;
+  currency: Currency;
+  createdAt: string;
+  marketplace: Pick<Marketplace, "id" | "name" | "channel">;
+  items: OrderItem[];
+};
+
+export type OrderDetails = Omit<Order, "items"> & {
+  items: (OrderItem & { product: ProductSummary | null; variant: Variant | null })[];
+};
+
+export type OrderSummary = {
+  current: Record<OrderStatus, number>;
+  previous: Record<OrderStatus, number>;
+  daily: { date: string; orders: number }[];
+};
+
+/** Money in cents, in the report's currency. */
+export type SalesFigures = {
+  revenue: number;
+  units: number;
+  orders: number;
+  /** Over the sales whose unit cost was known, which brought in `costedRevenue`. */
+  profit: number;
+  costedRevenue: number;
+};
+
+export type SalesReport = {
+  currency: Currency;
+  /** Every currency sold in, most used first. */
+  currencies: Currency[];
+  marketplaces: (Pick<Marketplace, "id" | "name" | "channel"> & { current: SalesFigures; previous: SalesFigures })[];
+  daily: { date: string; current: number; previous: number }[];
+};
+
+export type Mover = {
+  id: string;
+  name: string;
+  image: string | null;
+  marketplace: Pick<Marketplace, "id" | "name" | "channel">;
+  /** Revenue in this period and the one before. */
+  current: number;
+  previous: number;
+};
+
+export type GrowthReport = {
+  currency: Currency;
+  /** Every currency sold in, most used first. */
+  currencies: Currency[];
+  current: Pick<SalesFigures, "revenue" | "units" | "orders">;
+  previous: Pick<SalesFigures, "revenue" | "units" | "orders">;
+  /** The last twelve, ending with this one, which isn't over yet. */
+  months: { month: string; revenue: number; units: number }[];
+  growing: Mover[];
+  slowing: Mover[];
+};
+
+export type AdResults = { spend: number; sales: number; clicks: number; conversions: number };
+
+export type Campaign = {
+  id: string;
+  name: string;
+  status: "active" | "paused";
+  marketplace: Pick<Marketplace, "id" | "name" | "channel">;
+  /** This month's. */
+  budget: number;
+  monthSpend: number;
+  current: AdResults;
+  previous: AdResults;
+};
+
+export type AdReport = {
+  /** Null when there are no campaigns. */
+  currency: Currency | null;
+  currencies: Currency[];
+  months: { month: string; budget: number; spend: number }[];
+  campaigns: Campaign[];
+};
+
 export type DailyStock = { date: string; added: number; removed: number };
 
 export type Dashboard = { daily: DailyStock[]; restock: RestockItem[]; recent: ActivityItem[] };
+
+export type Permission =
+  | "products.view"
+  | "products.manage"
+  | "stock.manage"
+  | "marketplaces.manage"
+  | "orders.view"
+  | "orders.manage"
+  | "ads.view"
+  | "ads.manage"
+  | "sales.view"
+  | "reports.download"
+  | "settings.manage"
+  | "members.manage";
+
+export type Workspace = {
+  id: string;
+  name: string;
+  /** Upload path. Shown in place of our own logo. */
+  logo: string | null;
+  /** What a new marketplace starts with. */
+  currency: Currency;
+  /** Two-letter code a new order starts with. Empty for none. */
+  country: string;
+  /** What a new SKU starts with. */
+  lowStockAt: number;
+  /** In hundredths: 300 is 3x. */
+  targetRoas: number;
+};
+
+export type Me = {
+  user: User;
+  /** Null for someone who isn't in a workspace. */
+  workspace: Workspace | null;
+  role: { id: string; name: string; isOwner: boolean } | null;
+  permissions: Permission[];
+  workspaces: Pick<Workspace, "id" | "name" | "logo">[];
+  canAddWorkspace: boolean;
+};
+export type SignedIn = Me & { workspace: Workspace; role: NonNullable<Me["role"]> };
+
+export type Member = User & { joinedAt: string; role: { id: string; name: string; isOwner: boolean } };
+export type Role = {
+  id: string;
+  name: string;
+  isOwner: boolean;
+  permissions: Permission[];
+  memberCount: number;
+  /** Whether the signed-in user may change it, or give it to someone. */
+  mayGive: boolean;
+};
+export type Invite = { id: string; email: string; expiresAt: string; role: { id: string; name: string } };
 
 export type User = { id: string; name: string; email: string; avatar: string | null };
 
@@ -101,3 +276,6 @@ export type Performance = {
   marketplaces: { id: string; current: Sales; previous: Sales }[];
   health: { product: ProductSummary; marketplace: string; total: number; inStock: number; low: number; out: number }[];
 };
+
+/** What the sign-in page needs. `isFirst` is true while there are no accounts at all. */
+export type AuthStatus = { user: User | null; isFirst: boolean; canSignUp: boolean };

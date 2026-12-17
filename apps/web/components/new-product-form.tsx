@@ -28,6 +28,7 @@ import { ColorCard } from "./color-card";
 import { ImagePicker, SingleColorField, singleColorBody, useUploader, type SingleColor } from "./image-inputs";
 import { PriceInput } from "./price-input";
 import { ProductDetailsFields, readProductDetails } from "./product-details-fields";
+import { Can, useSettings } from "./me-provider";
 import { ErrorNote, FormField } from "./shared";
 import { Swatch } from "./swatch";
 import { AddValue, ValueTag } from "./value-picker";
@@ -41,13 +42,14 @@ export function NewProductForm({ marketplaceId, usualCurrency }: { marketplaceId
   const router = useRouter();
   const { busy, error, run } = useSubmit();
   const uploader = useUploader();
+  const settings = useSettings();
   const nextId = useRef(2);
 
   const [name, setName] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [currency, setCurrency] = useState(usualCurrency);
   const [typedSku, setTypedSku] = useState<string>();
-  const [shared, setShared] = useState({ price: "", cost: "", stock: "0", lowStockAt: "5", barcode: "" });
+  const [shared, setShared] = useState({ price: "", cost: "", stock: "0", lowStockAt: String(settings.lowStockAt), barcode: "" });
 
   const [varies, setVaries] = useState(true);
   const [single, setSingle] = useState<SingleColor>({ name: "" });
@@ -181,8 +183,8 @@ export function NewProductForm({ marketplaceId, usualCurrency }: { marketplaceId
   const table = (list: typeof rows) => (
     <div className="overflow-hidden rounded-lg border">
       <Table className="min-w-2xl">
-        <TableHeader className="bg-secondary">
-          <TableRow className="hover:bg-transparent [&>th]:font-semibold [&>th]:text-foreground">
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
             <TableHead>{options.map((o) => o.name.trim() || "Option").join(" / ") || COLOR}</TableHead>
             <TableHead>SKU</TableHead>
             <TableHead>Barcode (EAN or UPC)</TableHead>
@@ -245,7 +247,7 @@ export function NewProductForm({ marketplaceId, usualCurrency }: { marketplaceId
         const form = new FormData(e.currentTarget);
         run(async () => {
           const product = await send<Product>("POST", `/marketplaces/${marketplaceId}/products`, buildBody(form));
-          router.push(`/products/${product.id}`);
+          router.push(`/portal/products/${product.id}`);
           router.refresh();
         });
       }}
@@ -311,15 +313,17 @@ export function NewProductForm({ marketplaceId, usualCurrency }: { marketplaceId
             value={shared.price}
             onChange={setSharedField("price")}
           />
-          <FormField label={`Cost (${currency}, optional)`}>
-            <Input
-              inputMode="decimal"
-              placeholder="0.00"
-              value={shared.cost}
-              onChange={setSharedField("cost")}
-              className="tabular-nums"
-            />
-          </FormField>
+          <Can do="sales.view">
+            <FormField label={`Cost (${currency}, optional)`}>
+              <Input
+                inputMode="decimal"
+                placeholder="0.00"
+                value={shared.cost}
+                onChange={setSharedField("cost")}
+                className="tabular-nums"
+              />
+            </FormField>
+          </Can>
           <FormField label={varies ? "Opening stock, each" : "Opening stock"}>
             <Input
               inputMode="numeric"
@@ -518,7 +522,7 @@ export function NewProductForm({ marketplaceId, usualCurrency }: { marketplaceId
             </p>
           )}
           <Button asChild variant="outline">
-            <Link href={`/marketplaces/${marketplaceId}`}>Cancel</Link>
+            <Link href={`/portal/marketplaces/${marketplaceId}`}>Cancel</Link>
           </Button>
           <Button disabled={busy || uploader.uploading}>Add product</Button>
         </div>

@@ -4,35 +4,35 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* From logixcontact.com. Text on brand blue is near-black, as on the site: white is too faint on it. */
+/* The colours of the portal: navy for actions and what is selected, with orange kept for small accents. */
 :root {
   --background: #ffffff;
-  --foreground: #1d1d1d;
+  --foreground: #161b33;
   --card: #ffffff;
-  --card-foreground: #1d1d1d;
+  --card-foreground: #161b33;
   --popover: #ffffff;
-  --popover-foreground: #1d1d1d;
-  --primary: #348ff8;
-  --primary-foreground: #1d1d1d;
-  --secondary: #edf1f6;
-  --secondary-foreground: #1d1d1d;
-  --muted: #f5f7fa;
-  --muted-foreground: #5c6470;
-  --accent: #e9f3ff;
-  --accent-foreground: #1d1d1d;
+  --popover-foreground: #161b33;
+  --primary: #121c4a;
+  --primary-foreground: #ffffff;
+  --secondary: #eef0f5;
+  --secondary-foreground: #161b33;
+  --muted: #f7f8fa;
+  --muted-foreground: #5b6178;
+  --accent: #eff2fb;
+  --accent-foreground: #161b33;
   --destructive: #c22f1d;
-  --border: #e1e6ec;
-  --input: #d3dae3;
-  --ring: #1260bf;
-  --radius: 0.75rem;
+  --border: #e4e6ec;
+  --input: #d0d4df;
+  --ring: #2f49b8;
+  --radius: 0.625rem;
   --sidebar: #ffffff;
-  --sidebar-foreground: #1d1d1d;
-  --sidebar-primary: #348ff8;
-  --sidebar-primary-foreground: #1d1d1d;
-  --sidebar-accent: #e9f3ff;
-  --sidebar-accent-foreground: #1d1d1d;
-  --sidebar-border: #e1e6ec;
-  --sidebar-ring: #1260bf;
+  --sidebar-foreground: #161b33;
+  --sidebar-primary: #121c4a;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #eef0f5;
+  --sidebar-accent-foreground: #161b33;
+  --sidebar-border: #e4e6ec;
+  --sidebar-ring: #2f49b8;
 }
 
 @theme inline {
@@ -73,16 +73,30 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* The Stoklix brand. */
+@theme {
+  --color-night: #121c4a;
+  --color-beam: #ff6a13;
+  --color-mist: #f1f4fc;
+}
+@utility font-display {
+  font-family: var(--font-archivo), Arial, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+
 /* What shadcn has no token for. */
 @theme {
-  /* Brand blue dark enough for text on white. */
-  --color-link: #1260bf;
+  /* Links. */
+  --color-link: #2f49b8;
   --color-ok: #15803d;
   --color-ok-soft: #e3f6e8;
   --color-low: #ffc53d;
   --color-low-soft: #fff4d6;
   --color-low-text: #8a5800;
   --color-out-soft: #fdecea;
+  --color-return: #6b2fc4;
+  --color-return-soft: #f1ecfd;
 }
 
 @layer base {

@@ -1,27 +1,35 @@
 # Dependencies
-node_modules
+node_modules/
 
-# Build output
-.next
-dist
-build
-coverage
-*.tsbuildinfo
-
-# Settings and secrets. The .env.example files are shared.
+# Environment and secrets (keep the examples)
 .env
 .env.*
 !.env.example
 *.pem
 
-# Uploaded product photos
-apps/api/uploads
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Tests
+coverage/
+
+# Product images uploaded at runtime
+/apps/api/uploads/
 
 # Logs
 *.log
 
-# Editors, tools and system files
-.claude
-.idea
-.vscode
+# Local settings
+.claude/settings.local.json
+
+# OS and editors
 .DS_Store
+.idea/
+.vscode/
