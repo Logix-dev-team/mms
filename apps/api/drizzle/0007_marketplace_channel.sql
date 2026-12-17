@@ -1,1 +1,0 @@
-ALTER TABLE "marketplaces" ADD COLUMN "channel" text DEFAULT 'other' NOT NULL;

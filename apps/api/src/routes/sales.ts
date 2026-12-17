@@ -1,8 +1,6 @@
-import { sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { inScope, scopeOf, workspaceOf } from "../access.ts";
-import type { Db } from "../db/index.ts";
-import { marketplaces } from "../db/schema.ts";
+import { sql, type Db } from "../db/index.ts";
 import { daysAgo, reportCurrency, soldItems, today } from "../reports.ts";
 import { channelQuery } from "../schemas.ts";
 import { timeZone } from "../time-zone.ts";
@@ -29,15 +27,15 @@ export const salesRoutes =
       const scope = scopeOf(req, chosen);
       const sold = soldItems(daysAgo(2 * days - 1), scope);
       const { currencies, currency: used } = await reportCurrency(db, sold, req.query.currency);
-      const places = await db.execute<{ id: string; name: string; channel: string; currency: string }>(sql`
-        select id, name, channel, currency from ${marketplaces}
+      const places = await db.$queryRaw<{ id: string; name: string; channel: string; currency: string }[]>`
+        select id, name, channel, currency from marketplaces
         where ${inScope(sql`id`, scope)}
         order by channel = 'warehouse', created_at
-      `);
-      const currency = used ?? places.rows[0]?.currency ?? workspaceOf(req).currency;
+      `;
+      const currency = used ?? places[0]?.currency ?? workspaceOf(req).currency;
 
       const [figures, daily] = await Promise.all([
-        db.execute<Figures & { id: string; current: boolean }>(sql`
+        db.$queryRaw<(Figures & { id: string; current: boolean })[]>`
           select
             p.marketplace_id as id,
             m.created_at >= ${daysAgo(days - 1)} as current,
@@ -49,8 +47,8 @@ export const salesRoutes =
               as "costedRevenue"
           ${sold} and m.currency = ${currency}
           group by 1, 2
-        `),
-        db.execute<{ date: string; current: number; previous: number }>(sql`
+        `,
+        db.$queryRaw<{ date: string; current: number; previous: number }[]>`
           with by_day as (
             select (m.created_at at time zone ${timeZone})::date as date, -sum(m.delta::bigint * m.price_cents) as cents
             ${sold} and m.currency = ${currency}
@@ -64,10 +62,10 @@ export const salesRoutes =
           left join by_day c on c.date = day::date
           left join by_day b on b.date = day::date - ${days}::int
           order by day
-        `),
+        `,
       ]);
       const read = (id: string, current: boolean): Figures => {
-        const row = figures.rows.find((r) => r.id === id && r.current === current);
+        const row = figures.find((r) => r.id === id && r.current === current);
         if (!row) return none;
         const { id: _id, current: _current, ...own } = row;
         return own;
@@ -75,11 +73,11 @@ export const salesRoutes =
       return {
         currency,
         currencies,
-        marketplaces: places.rows
+        marketplaces: places
           .map(({ id, name, channel }) => ({ id, name, channel, current: read(id, true), previous: read(id, false) }))
           // A warehouse only shows up if something was sold straight from it.
           .filter((m) => m.channel !== "warehouse" || m.current.orders || m.previous.orders),
-        daily: daily.rows,
+        daily,
       };
     });
   };

@@ -1,4 +1,4 @@
-import { roles } from "./db/schema.ts";
+import type { Role as StoredRole } from "./generated/prisma/client.ts";
 
 /**
  * Everything a role can allow, with what else each one needs to be of use. The website explains them, in
@@ -42,7 +42,7 @@ export const startingRoles: { name: string; isOwner?: boolean; permissions: Perm
   { name: "Viewer", permissions: ["products.view", "orders.view", "ads.view"] },
 ];
 
-type Role = Pick<typeof roles.$inferSelect, "isOwner" | "permissions">;
+type Role = Pick<StoredRole, "isOwner" | "permissions">;
 
 /** What a role allows now. A permission that no longer exists is ignored. */
 export const allowedBy = (role: Role): Permission[] =>

@@ -1,3 +1,4 @@
+import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,21 +6,40 @@ import pg from "pg";
 import sandbox from "./amazon-sandbox.json" with { type: "json" };
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { buildApp } from "../src/app.ts";
-import { createAmazon } from "../src/amazon/client.ts";
-import { syncDue } from "../src/amazon/sync.ts";
+import { createAmazon } from "../src/amazon.ts";
 import { createVault, keyFrom } from "../src/secrets.ts";
+import { isPublic, publicGet } from "../src/public-get.ts";
+import { syncDue } from "../src/sync.ts";
+import { createNoon } from "../src/noon.ts";
+import { createShopify } from "../src/shopify.ts";
+import { createWebsite } from "../src/website.ts";
+import { createWooCommerce } from "../src/woocommerce.ts";
 import { createDb, runMigrations } from "../src/db/index.ts";
 import { timeZone } from "../src/time-zone.ts";
 
-// Always a separate database: these tests empty every table.
+// Always a separate database: these tests make it anew.
 const server = process.env.TEST_DATABASE_SERVER ?? "postgres://logix:logix@127.0.0.1:5462";
-const db = createDb(`${server}/logix_test`);
+const testDatabase = `${server}/logix_test`;
+const db = createDb(testDatabase);
 const uploads = await mkdtemp(join(tmpdir(), "logix-uploads-"));
 
 /** Stands in for Amazon. `refuse` is what its sign-in or orders say no with. */
 const amazon = { orders: [] as any[], pageSize: 100, refuse: "", login: {} as object, calls: [] as URL[], auth: [] as (string | null)[] };
+/** Stands in for a WooCommerce shop. `refuse` is an answer it gives to everything. */
+const woo = { orders: [] as any[], products: [] as any[], currency: "USD", refuse: undefined as any, calls: [] as URL[], auth: "" };
+/** Stands in for a Shopify store. `refuse` answers its sign-in, and `once` the next question. */
+const shopify = {
+  orders: [] as any[], products: [] as any[], currency: "USD", scope: "", refuse: undefined as any, once: [] as any[],
+  asked: [] as { query: string; variables: any }[], logins: [] as object[], paused: [] as number[],
+};
+/** Stands in for Noon. It checks the signature as the real one would. */
+const noonPair = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+const noon = { offers: {} as Record<string, any>, once: [] as number[], logins: 0, calls: [] as string[], paused: [] as number[] };
+/** Stands in for a website somebody made, following our instructions. `answer` is what it says to everything instead. */
+const site = { orders: [] as any[], products: [] as any[], store: {} as any, size: 2, open: false, answer: undefined as any, calls: [] as URL[] };
 const services = {
   vault: createVault("ab".repeat(32)),
+  sources: {
   amazon: createAmazon(
     async (input, init) => {
       const url = new URL(String(input));
@@ -57,6 +77,114 @@ const services = {
       });
     },
   ),
+  wordpress: createWooCommerce(async (address, headers) => {
+      const url = new URL(address);
+      woo.calls.push(url);
+      woo.auth = Buffer.from(headers.authorization!.slice(6), "base64").toString();
+      const json = (body: unknown, status = 200, headers = {}) => ({ status, headers, text: JSON.stringify(body) });
+      if (woo.refuse) return woo.refuse;
+      const path = url.pathname.split("/wp-json/wc/v3/")[1]!;
+      if (path === "data/currencies/current") return json({ code: woo.currency, name: "", symbol: "" });
+      const [size, page] = [Number(url.searchParams.get("per_page")), Number(url.searchParams.get("page") ?? 1)];
+      const list = (rows: any[]) =>
+        json(rows.slice((page - 1) * size, page * size), 200, { "x-wp-total": String(rows.length), "x-wp-totalpages": String(Math.ceil(rows.length / size)) });
+      if (path === "products") return list(woo.products.map(({ rows, ...p }) => p));
+      const parent = path.match(/^products\/(\d+)\/variations$/)?.[1];
+      if (parent) return list(woo.products.find((p) => String(p.id) === parent).rows);
+      const id = path.split("orders/")[1];
+      if (id) {
+        const order = woo.orders.find((o) => String(o.id) === id);
+        return order ? json(order) : json({ code: "woocommerce_rest_shop_order_invalid_id", message: "Invalid ID." }, 404);
+      }
+      const since = url.searchParams.get("modified_after") ?? "";
+      const include = url.searchParams.get("include")?.split(",");
+      const status = url.searchParams.get("status");
+      return list(
+        woo.orders.filter(
+          (o) => (o.date_modified_gmt ?? "9") >= since && (!include || include.includes(String(o.id))) && (!status || o.status === status),
+        ),
+      );
+    }),
+  shopify: createShopify(
+    async (input, init) => {
+      const url = new URL(String(input));
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      expect(url.hostname).toBe("my-store.myshopify.com");
+      if (url.pathname === "/admin/oauth/access_token") {
+        shopify.logins.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
+        return shopify.refuse ?? json({ access_token: "shpat_x", scope: shopify.scope, expires_in: 86399 });
+      }
+      expect(new Headers(init?.headers).get("x-shopify-access-token")).toBe("shpat_x");
+      const { query, variables } = JSON.parse(String(init?.body));
+      shopify.asked.push({ query, variables });
+      if (shopify.once.length) return shopify.once.shift();
+      const first = (field: string) => Number(query.match(new RegExp(`${field}\\(first: (\\d+)`))[1]);
+      const list = (all: any[], size: number, after?: string | null) => {
+        const end = Number(after ?? 0) + size;
+        return { nodes: all.slice(Number(after ?? 0), end), pageInfo: { hasNextPage: end < all.length, endCursor: String(end) } };
+      };
+      const shop = { name: "My Store", currencyCode: shopify.currency };
+      if (query.startsWith("query Check")) return json({ data: { shop, orders: { nodes: [] }, products: { nodes: [] } } });
+      if (query.startsWith("query Items")) {
+        return json({ data: { order: { lineItems: list(shopify.orders.find((o) => o.id === variables.id).lineItems, first("lineItems"), variables.after) } } });
+      }
+      if (query.startsWith("query Variants")) {
+        return json({ data: { product: { variants: list(shopify.products.find((p) => p.id === variables.id).variants, first("variants"), variables.after) } } });
+      }
+      if (query.startsWith("query Products")) {
+        const products = list(shopify.products, first("products"), variables.after);
+        products.nodes = products.nodes.map((p) => (p.variants ? { ...p, variants: list(p.variants, first("variants")) } : p));
+        return json({ data: { shop, productsCount: { count: shopify.products.length }, products } });
+      }
+      const since = variables.query.match(/^updated_at:>='(.+)'$/)?.[1];
+      const names = [...variables.query.matchAll(/name:"(.+?)"/g)].map((m) => m[1]);
+      const found = shopify.orders.filter((o) => (since ? o.updatedAt >= since : names.some((n) => o.name.startsWith(n))));
+      const orders = list(found, first("orders"), variables.after);
+      orders.nodes = orders.nodes.map((o) => (o.lineItems ? { ...o, lineItems: list(o.lineItems, first("lineItems")) } : o));
+      return json({ data: { orders } });
+    },
+    async (ms) => shopify.paused.push(ms),
+  ),
+  noon: createNoon(
+    async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      const json = (body: unknown, status = 200, more = {}) => new Response(JSON.stringify(body), { status, headers: more });
+      expect(url.origin).toBe("https://noon-api-gateway.noon.partners");
+      expect(headers.get("user-agent")).toBeTruthy();
+      if (url.pathname === "/identity/public/v1/api/login") {
+        const { token, default_project_code } = JSON.parse(String(init?.body));
+        const [head, claims, signature] = token.split(".");
+        const said = JSON.parse(Buffer.from(claims, "base64url").toString());
+        const good = verify("RSA-SHA256", Buffer.from(`${head}.${claims}`), noonPair.publicKey, Buffer.from(signature, "base64url"));
+        if (!good || said.sub !== "key-1" || Math.abs(said.iat - Date.now() / 1000) > 5 || !said.jti || default_project_code !== "PRJ1") return json({}, 401);
+        const res = json({});
+        res.headers.append("set-cookie", `session=s${++noon.logins}; Path=/; HttpOnly`);
+        res.headers.append("set-cookie", "project=PRJ1; Secure");
+        return res;
+      }
+      expect(init?.method ?? "GET").toBe("GET");
+      noon.calls.push(url.pathname);
+      if (noon.once.length) return json({}, noon.once.shift());
+      expect(headers.get("cookie")).toBe(`session=s${noon.logins}; project=PRJ1`);
+      const sku = decodeURIComponent(url.pathname.split("/offer/v1/product/")[1]!);
+      return noon.offers[sku] ? json(noon.offers[sku]) : json({ status_id: 5, status_code: "NOT_FOUND", message: "", details: [] }, 404);
+    },
+    async (ms) => noon.paused.push(ms),
+  ),
+  website: createWebsite(async (address, headers) => {
+    const url = new URL(address);
+    site.calls.push(url);
+    const json = (body: unknown, status = 200) => ({ status, headers: {}, text: JSON.stringify(body) });
+    if (site.answer) return site.answer;
+    if (!site.open && headers.authorization !== "Bearer a-long-enough-key-123") return json({}, 401);
+    const { list, page = "1", changed_since, reference } = Object.fromEntries(url.searchParams);
+    if (list === "store") return json(site.store);
+    const rows = list === "products" ? site.products : site.orders.filter((o) => (reference ? reference.split(",").includes(String(o.reference)) : (o.changed ?? "9") >= changed_since!));
+    const end = Number(page) * site.size;
+    return json({ [list!]: rows.slice(end - site.size, end), more: end < rows.length, ...(list === "products" && { total: rows.length }) });
+  }),
+  },
 };
 const app = buildApp(db, uploads, services);
 
@@ -71,21 +199,20 @@ const sessionCookie = (res: { headers: Record<string, unknown> }) => String(res.
 beforeAll(async () => {
   const admin = new pg.Client(`${server}/postgres`);
   await admin.connect();
-  const { rowCount } = await admin.query("select 1 from pg_database where datname = 'logix_test'");
-  if (!rowCount) await admin.query("create database logix_test");
+  await admin.query("drop database if exists logix_test with (force)");
+  await admin.query("create database logix_test");
   await admin.end();
-  await runMigrations(db);
-  await db.execute("truncate users, workspaces cascade");
+  await runMigrations(testDatabase);
   const res = await app.inject({ method: "POST", url: "/auth/signup", payload: owner });
   cookie = sessionCookie(res);
 });
 beforeEach(async () => {
-  await db.execute("truncate marketplaces, transfers cascade");
-  await db.execute("update workspaces set currency = 'USD', country = '', low_stock_at = 5, target_roas = 300");
+  await db.$executeRawUnsafe("truncate marketplaces, transfers cascade");
+  await db.$executeRawUnsafe("update workspaces set currency = 'USD', country = '', low_stock_at = 5, target_roas = 300");
 });
 afterAll(async () => {
   await app.close();
-  await db.$client.end();
+  await db.$disconnect();
   await rm(uploads, { recursive: true });
 });
 
@@ -398,7 +525,7 @@ test("an expired session no longer works", async () => {
     payload: { email: owner.email, password: "test-password-2" },
   });
   const session = sessionCookie(res);
-  await db.execute(
+  await db.$executeRawUnsafe(
     "update sessions set expires_at = now() - interval '1 minute' where created_at = (select max(created_at) from sessions)",
   );
   expect((await call("GET", "/auth/me", undefined, session)).status).toBe(401);
@@ -418,7 +545,7 @@ test("performance compares sales with the period before, at the price when sold"
     call("POST", `/variants/${variant}/stock`, { delta: -n, reason: "sold" });
 
   await sell(small.id, 4);
-  await db.execute("update stock_movements set created_at = now() - interval '10 days' where reason = 'sold'");
+  await db.$executeRawUnsafe("update stock_movements set created_at = now() - interval '10 days' where reason = 'sold'");
   await call("PATCH", `/variants/${small.id}`, { priceCents: 3000 });
   await sell(small.id, 1);
   await call("PATCH", `/variants/${medium.id}`, { currency: "AED", priceCents: 5000 });
@@ -619,7 +746,7 @@ test("orders move through their statuses, and returns restock when asked", async
   expect((await status(second, { status: "new" })).status).toBe(409);
 
   const none = { new: 0, shipped: 0, delivered: 0, cancelled: 0, returned: 0 };
-  await db.execute(`update orders set created_at = now() - interval '10 days' where id = '${first}'`);
+  await db.$executeRawUnsafe(`update orders set created_at = now() - interval '10 days' where id = '${first}'`);
   const { body: summary } = await call("GET", "/orders/summary?days=7");
   expect(summary).toMatchObject({ current: { ...none, returned: 1 }, previous: { ...none, returned: 1 } });
   expect(summary.daily.map((d: any) => d.orders)).toEqual([0, 0, 0, 0, 0, 0, 1]);
@@ -694,7 +821,7 @@ test("inventory adds up each SKU over every marketplace", async () => {
   });
 
   // Yesterday's level is worked out from what has changed since.
-  await db.execute("update stock_movements set created_at = now() - interval '10 days'");
+  await db.$executeRawUnsafe("update stock_movements set created_at = now() - interval '10 days'");
   await call("POST", `/variants/${inShop.variants[0].id}/stock`, { delta: -3, reason: "sold" });
   expect((await summary()).places[0]).toMatchObject({ units: 10, before: 13 });
 
@@ -731,7 +858,7 @@ test("stock moves between marketplaces and is in transit until received", async 
   expect(body.marketplaces.every((m: any) => m.current.units === 0)).toBe(true);
 
   const third = (await move(2)).body;
-  await db.execute(`update transfers set created_at = now() - interval '10 days' where id = '${third.id}'`);
+  await db.$executeRawUnsafe(`update transfers set created_at = now() - interval '10 days' where id = '${third.id}'`);
   expect((await summary()).inTransit).toMatchObject({ units: 2, before: 2 });
   await call("DELETE", `/products/${inShop.id}`);
   expect((await finish(third.id, "received")).status).toBe(409);
@@ -753,7 +880,7 @@ test("sales compares revenue and profit per marketplace, one currency at a time"
   const sales = async (query = "") => (await call("GET", `/sales?days=7${query}`)).body;
 
   await order([{ variantId: a.id, quantity: 1 }]);
-  await db.execute("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
+  await db.$executeRawUnsafe("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
   await call("PATCH", `/variants/${a.id}`, { costCents: 900 });
   await order([
     { variantId: a.id, quantity: 2, priceCents: 1200 },
@@ -794,10 +921,10 @@ test("sales compares revenue and profit per marketplace, one currency at a time"
 test("campaigns keep each month's budget and compare results with the period before", async () => {
   const id = await marketplace();
   const day = async (n: number) => {
-    const { rows } = await db.execute<{ d: string }>(`select to_char((now() at time zone '${timeZone}')::date - ${n}, 'YYYY-MM-DD') as d`);
+    const rows = await db.$queryRawUnsafe<{ d: string }[]>(`select to_char((now() at time zone '${timeZone}')::date - ${n}, 'YYYY-MM-DD') as d`);
     return rows[0]!.d;
   };
-  const { rows } = await db.execute<{ m: string }>(
+  const rows = await db.$queryRawUnsafe<{ m: string }[]>(
     `select to_char(date_trunc('month', now() at time zone '${timeZone}') - n * interval '1 month', 'YYYY-MM') as m from generate_series(0, 5) n`,
   );
   const months = rows.map((r) => r.m);
@@ -851,7 +978,7 @@ test("growth compares two periods, lists what moved, and covers twelve months", 
 
   await sell(down, 5);
   await sell(flat, 1);
-  await db.execute("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
+  await db.$executeRawUnsafe("update stock_movements set created_at = now() - interval '8 days' where reason = 'sold'");
   await sell(up, 3);
   await sell(down, 1);
   await sell(flat, 1);
@@ -933,7 +1060,7 @@ test("settings start with defaults and change one at a time", async () => {
 test("signs out other browsers but not this one", async () => {
   const token = () => `logix_session=${crypto.randomUUID()}`;
   const other = token();
-  await db.execute(`insert into sessions (token_hash, user_id, expires_at)
+  await db.$executeRawUnsafe(`insert into sessions (token_hash, user_id, expires_at)
     select encode(sha256('${other.split("=")[1]}'), 'hex'), id, now() + interval '1 day' from users`);
   expect((await call("GET", "/auth/me", undefined, other)).status).toBe(200);
   const { others } = (await call("GET", "/auth/sessions")).body;
@@ -1133,7 +1260,7 @@ test("an invite works once, for the person it is for", async () => {
   expect((await call("POST", "/workspace/switch", { id: notTheirs }, joined)).status).toBe(404);
 
   const late = await invite("late@example.com");
-  await db.execute("update invites set expires_at = now() - interval '1 minute'");
+  await db.$executeRawUnsafe("update invites set expires_at = now() - interval '1 minute'");
   expect((await accept({ token: late, name: "Late", password: "test-password-1" })).statusCode).toBe(404);
 });
 
@@ -1168,11 +1295,11 @@ async function connected() {
   Object.assign(amazon, { orders: [], pageSize: 100, refuse: "", calls: [], auth: [] });
   const id = (await call("POST", "/marketplaces", { name: "Amazon UAE", channel: "amazon", currency: "USD" })).body.id as string;
   await call("POST", `/marketplaces/${id}/products`, shirt);
-  const res = await call("PUT", `/marketplaces/${id}/connection`, keys);
+  const res = await call("PUT", `/marketplaces/${id}/connection`, { channel: "amazon", ...keys });
   expect(res.status).toBe(200);
   const sync = async () => (await call("POST", `/marketplaces/${id}/connection/sync`)).body;
   const stock = async () =>
-    Object.fromEntries((await db.execute(`select sku, stock from variants where marketplace_id = '${id}'`)).rows.map((r) => [r.sku, r.stock]));
+    Object.fromEntries((await db.$queryRawUnsafe<{ sku: string; stock: number }[]>(`select sku, stock from variants where marketplace_id = '${id}'`)).map((r) => [r.sku, r.stock]));
   const list = async () => (await call("GET", `/orders?marketplace=${id}`)).body.items;
   return { id, sync, stock, list };
 }
@@ -1229,12 +1356,12 @@ test("an Amazon order that doesn't fit is explained and tried again", async () =
 
   await call("POST", `/marketplaces/${id}/products`, { name: "New", variants: [{ sku: "new", priceCents: 500, stock: 5 }] });
   // Amazon's search no longer lists them, so each is asked for by its number.
-  const real = services.amazon.signIn;
-  services.amazon.signIn = async (...args) => ({ ...(await real(...args)), ordersSince: async () => ({ orders: [] }) });
+  const real = services.sources.amazon.open;
+  services.sources.amazon.open = async (...args) => ({ ...(await real(...args)), async *changes() {} });
   try {
     expect((await sync()).problems.map((p: any) => p.reference).sort()).toEqual(["y", "z"]);
   } finally {
-    services.amazon.signIn = real;
+    services.sources.amazon.open = real;
   }
   expect(await list()).toMatchObject([{ reference: "x" }]);
   expect(await stock()).toMatchObject({ "SH-S": 9, new: 4 });
@@ -1246,11 +1373,11 @@ test("connecting to Amazon checks the token, hides it and can be undone", async 
   const { body } = await call("GET", path);
   expect(body).toMatchObject({ connection: { store: "A2VIGQ35RCS4UG", error: "" } });
   expect(JSON.stringify(body)).not.toContain("secret");
-  const { rows } = await db.execute("select secret from connections");
+  const rows = await db.$queryRawUnsafe<{ secret: string }[]>("select secret from connections");
   expect(String(rows[0]!.secret)).not.toContain("client");
   expect(amazon.login).toMatchObject({ client_id: "client-1", client_secret: "client-secret-1", refresh_token: keys.refreshToken });
 
-  const again = { ...keys, refreshToken: "Atzr|another-refresh-token" };
+  const again = { channel: "amazon", ...keys, refreshToken: "Atzr|another-refresh-token" };
   amazon.refuse = "invalid_grant";
   expect((await call("PUT", path, again)).body.message).toContain("doesn't accept this refresh token");
   expect((await sync()).connection.error).toContain("doesn't accept this refresh token");
@@ -1274,7 +1401,7 @@ test("Amazon is only checked when it is due", async () => {
   await syncDue(db, services);
   await syncDue(db, services);
   expect(amazon.calls).toHaveLength(1);
-  await db.execute("update connections set checked_at = now() - interval '11 minutes'");
+  await db.$executeRawUnsafe("update connections set checked_at = now() - interval '11 minutes'");
   await syncDue(db, services);
   expect(amazon.calls).toHaveLength(2);
 });
@@ -1282,10 +1409,10 @@ test("Amazon is only checked when it is due", async () => {
 test("connecting a new Amazon store adds its marketplace, but only when Amazon agrees", async () => {
   Object.assign(amazon, { orders: [], pageSize: 100, refuse: "403" });
   const before = (await call("GET", "/marketplaces")).body.length;
-  expect((await call("POST", "/integrations/amazon", keys)).status).toBe(400);
+  expect((await call("POST", "/integrations", { channel: "amazon", ...keys })).status).toBe(400);
   expect((await call("GET", "/marketplaces")).body).toHaveLength(before);
   amazon.refuse = "";
-  const { status, body } = await call("POST", "/integrations/amazon", { ...keys, store: "A17E79C6D8DWNP" });
+  const { status, body } = await call("POST", "/integrations", { channel: "amazon", ...keys, store: "A17E79C6D8DWNP" });
   expect(status).toBe(201);
   expect((await call("GET", `/marketplaces/${body.id}`)).body).toMatchObject({ name: "Amazon Saudi Arabia", channel: "amazon", currency: "SAR" });
   expect((await call("GET", `/marketplaces/${body.id}/connection`)).body.connection.store).toBe("A17E79C6D8DWNP");
@@ -1303,7 +1430,7 @@ test("sandbox keys are tried with Amazon's own examples, and nothing is kept", a
   const { id, stock } = await connected();
   const path = "/integrations/amazon/sandbox";
   const counts = async () =>
-    (await db.execute("select (select count(*) from orders) o, (select count(*) from marketplaces) m, (select count(*) from stock_movements) s, (select sum(next_order_number) from workspaces) n")).rows;
+    db.$queryRawUnsafe("select (select count(*) from orders) o, (select count(*) from marketplaces) m, (select count(*) from stock_movements) s, (select sum(next_order_number) from workspaces) n");
   const before = [await counts(), await stock()];
   const { status, body } = await call("POST", path, keys);
   expect(status).toBe(200);
@@ -1329,4 +1456,589 @@ test("sandbox keys are tried with Amazon's own examples, and nothing is kept", a
   amazon.refuse = "400";
   expect((await call("POST", path, keys)).body.message).toContain("Invalid Input");
   amazon.refuse = "";
+});
+
+const wooOrder = (id: number, status: string, items: [string, number, string][], more = {}) => ({
+  id,
+  number: String(id),
+  status,
+  currency: "USD",
+  date_created_gmt: new Date(Date.now() + 1000).toISOString().slice(0, 19),
+  billing: { first_name: "Sara", last_name: "Ali", address_1: "1 Main St", city: "Dubai", postcode: "", country: "AE", phone: "050 1", email: "s@x.com" },
+  shipping: { first_name: "", last_name: "", address_1: "", city: "", country: "" },
+  line_items: items.map(([sku, quantity, total], i) => ({ id: i, name: "Shirt", sku, quantity, total, price: Number(total) / quantity })),
+  ...more,
+});
+const wooKeys = { channel: "wordpress", consumerKey: "ck_abc123", consumerSecret: "cs_def456" };
+async function wooShop() {
+  Object.assign(woo, { orders: [], products: [], currency: "USD", refuse: undefined, calls: [] });
+  const { status, body } = await call("POST", "/integrations", { ...wooKeys, store: " http://www.MyShop.com/wp-admin/index.php " });
+  expect(status).toBe(201);
+  const id = body.id as string;
+  await call("POST", `/marketplaces/${id}/products`, shirt);
+  const sync = async () => (await call("POST", `/marketplaces/${id}/connection/sync`)).body;
+  const stock = async () =>
+    Object.fromEntries((await db.$queryRawUnsafe<{ sku: string; stock: number }[]>(`select sku, stock from variants where marketplace_id = '${id}'`)).map((r) => [r.sku, r.stock]));
+  const list = async () => (await call("GET", `/orders?marketplace=${id}`)).body.items;
+  return { id, sync, stock, list };
+}
+
+test("connecting a WooCommerce shop tries its keys and adds a marketplace", async () => {
+  const { id } = await wooShop();
+  expect((await call("GET", `/marketplaces/${id}`)).body).toMatchObject({ name: "myshop.com", channel: "wordpress", currency: "USD" });
+  const { body } = await call("GET", `/marketplaces/${id}/connection`);
+  expect(body.connection.store).toBe("https://www.myshop.com");
+  expect(JSON.stringify(body)).not.toMatch(/ck_|cs_/);
+  expect(woo.auth).toBe("ck_abc123:cs_def456");
+
+  const path = `/marketplaces/${id}/connection`;
+  const put = async (more = {}) => (await call("PUT", path, { ...wooKeys, store: "myshop.com/shop/", ...more })).body.message as string;
+  expect(await put({ consumerKey: "cs_wrong" })).toContain("starts with ck_");
+  expect(await put({ store: "nothing" })).toContain("web address");
+  woo.refuse = { status: 401, headers: {}, text: '{"code":"woocommerce_rest_cannot_view"}' };
+  expect(await put()).toContain("doesn't accept these keys");
+  woo.refuse = { status: 301, headers: { location: "https://other.com/wp-json/x" }, text: "" };
+  expect(await put()).toContain("https://other.com");
+  woo.refuse = { status: 404, headers: {}, text: "<html>" };
+  expect(await put()).toContain("no WooCommerce");
+  woo.refuse = undefined;
+  woo.currency = "KWD";
+  expect(await put()).toContain("KWD");
+  // Keys for one kind of store don't fit another.
+  expect((await call("PUT", path, { channel: "amazon", ...keys })).status).toBe(409);
+});
+
+test("WooCommerce orders come in once paid, take stock and move along", async () => {
+  const { sync, stock, list } = await wooShop();
+  woo.orders = [
+    wooOrder(11, "processing", [["sh-s", 2, "30.00"]]),
+    wooOrder(12, "on-hold", [["SH-S", 1, "20.00"]]),
+    wooOrder(13, "completed", [["SH-M", 1, "10.00"]], { shipping: { first_name: "Omar", last_name: "", address_1: "2 Side St", address_2: "Flat 3", city: "Abu Dhabi", country: "AE" } }),
+    wooOrder(14, "failed", [["SH-S", 1, "20.00"]]),
+    wooOrder(15, "processing", [["SH-S", 1, "20.00"]], { date_created_gmt: "2026-01-01T00:00:00" }),
+  ];
+  expect((await sync()).problems).toEqual([]);
+  await sync();
+  const orders = await list();
+  expect(orders).toHaveLength(2);
+  expect(orders.find((o: any) => o.reference === "11")).toMatchObject({
+    status: "new", customerName: "Sara Ali", customerPhone: "050 1", country: "AE", city: "Dubai", address: "1 Main St",
+    items: [{ sku: "SH-S", quantity: 2, priceCents: 1500 }],
+  });
+  expect(orders.find((o: any) => o.reference === "13")).toMatchObject({ status: "delivered", customerName: "Omar", city: "Abu Dhabi", address: "2 Side St, Flat 3" });
+  expect(await stock()).toMatchObject({ "SH-S": 8, "SH-M": 2 });
+
+  woo.orders = [wooOrder(11, "refunded", [["SH-S", 2, "30.00"]]), wooOrder(12, "processing", [["SH-S", 1, "20.00"]]), wooOrder(13, "refunded", [["SH-M", 1, "10.00"]])];
+  await sync();
+  expect(Object.fromEntries((await list()).map((o: any) => [o.reference, o.status]))).toEqual({ 11: "cancelled", 12: "new", 13: "delivered" });
+  expect(await stock()).toMatchObject({ "SH-S": 9, "SH-M": 2 });
+  const search = woo.calls.findLast((u) => u.searchParams.has("modified_after"))!;
+  expect(search.href).toContain("https://www.myshop.com/wp-json/wc/v3/orders?modified_after=20");
+  expect(search.searchParams.get("dates_are_gmt")).toBe("true");
+});
+
+test("every page of WooCommerce orders is read, and problems clear up", async () => {
+  const { sync, stock, list } = await wooShop();
+  woo.orders = Array.from({ length: 101 }, (_, i) => wooOrder(i + 1, "failed", [["SH-S", 1, "5"]]));
+  woo.orders[100] = wooOrder(101, "processing", [["SH-S", 1, "5"]]);
+  woo.orders[0] = wooOrder(1, "processing", [["", 1, "5"]]);
+  woo.orders[1] = wooOrder(2, "processing", [["NOPE", 1, "5"]]);
+  woo.orders[2] = { id: 3, status: "processing" };
+  const { problems } = await sync();
+  expect((await list()).map((o: any) => o.reference)).toEqual(["101"]);
+  expect(Object.fromEntries(problems.map((p: any) => [p.reference, p.message]))).toMatchObject({
+    1: expect.stringContaining("Shirt has no SKU"),
+    2: expect.stringContaining("SKU NOPE"),
+    3: expect.stringContaining("can't read"),
+  });
+  // Deleted from the shop, so there is nothing left to add.
+  woo.orders = [];
+  expect((await sync()).problems).toEqual([]);
+  expect((await stock())["SH-S"]).toBe(9);
+  woo.refuse = { status: 500, headers: {}, text: "" };
+  expect((await sync()).connection.error).toContain("(500)");
+  woo.refuse = undefined;
+});
+
+const wooProduct = (id: number, sku: string, stock: number | null, more = {}) => ({
+  id, name: `Product ${id}`, type: "simple", status: "publish", description: "", sku, price: "20.00", regular_price: "25.00",
+  manage_stock: stock !== null, stock_quantity: stock, attributes: [], images: [], categories: [], ...more,
+});
+const variation = (id: number, sku: string, size: string, stock: number, more = {}) => ({
+  id, sku, price: "30", manage_stock: true, stock_quantity: stock, attributes: [{ id: 4, name: "Size", option: size }], ...more,
+});
+
+test("products come in from a WooCommerce shop with their variations, prices and stock", async () => {
+  const { id, stock } = await wooShop();
+  const load = async (after?: string, update = false) => (await call("POST", `/marketplaces/${id}/connection/products`, { after, update })).body;
+  const size = { id: 4, name: "Size", variation: true, options: ["S", "M"] };
+  woo.products = [
+    wooProduct(1, "MUG", 7, {
+      name: "Mug &amp; Saucer", description: "<p>Holds 300&nbsp;ml.</p><ul><li>Blue</li></ul><script>x()</script>", status: "draft",
+      images: [{ src: "https://myshop.com/mug.jpg" }, { src: "" }], categories: [{ name: "Kitchen" }], brands: [{ name: "Nova" }],
+    }),
+    wooProduct(2, "TEE", null, {
+      type: "variable", price: "", attributes: [size, { id: 9, name: "Care", variation: false, options: ["Wash"] }],
+      rows: [variation(21, "TEE-S", "S", 4), variation(22, "TEE-M", "M", -2), variation(23, "TEE", "L", 1), variation(24, "TEE", "XL", 1)],
+    }),
+    wooProduct(3, "SH-S", 99),
+    wooProduct(4, "LOOSE", null),
+    wooProduct(5, "", 3),
+    wooProduct(6, "FREE", 3, { price: "" }),
+    wooProduct(7, "SET", null, { type: "grouped" }),
+    { id: 8, name: "Odd" },
+    wooProduct(9, "SHARED", 12, { type: "variable", attributes: [size], rows: [variation(91, "SHARED-S", "S", 12, { manage_stock: "parent" }), variation(92, "SHARED-M", "", 12, { manage_stock: "parent", attributes: [] })] }),
+    wooProduct(10, "BIG", 1, { type: "variable", attributes: [size, { ...size, id: 5, name: "A" }, { ...size, id: 6, name: "B" }, { ...size, id: 7, name: "C" }], rows: [variation(101, "BIG-S", "S", 1)] }),
+    wooProduct(11, "LAST", 1, { type: "variable", attributes: [{ id: 2, name: "Colour", variation: true }], rows: [variation(111, "LAST", "", 1, { attributes: [{ id: 2, name: "Colour", option: "Navy" }] })] }),
+  ];
+  const first = await load();
+  expect(first).toMatchObject({ added: 6, updated: 0, kept: 1, uncounted: ["LOOSE", "SHARED-S", "SHARED-M"], read: 10, next: "2", total: 11 });
+  expect(Object.fromEntries(first.skipped.map((s: any) => [s.name, s.message]))).toEqual({
+    "Product 2": expect.stringContaining("2 variations share the SKU TEE"),
+    "Product 5": expect.stringContaining("no SKU"),
+    "Product 6": "FREE has no price in the shop.",
+    "Product 7": expect.stringContaining("groups other products"),
+    Odd: expect.stringContaining("can't read"),
+    "Product 10": "A product can have up to 3 options.",
+  });
+  const last = await load("2");
+  expect(last).toMatchObject({ added: 1, read: 1 });
+  expect(last.next).toBeUndefined();
+  expect((await call("POST", `/marketplaces/${id}/connection/products`, { after: "x", update: false })).status).toBe(400);
+  expect(await stock()).toMatchObject({ "SH-S": 10, "SH-M": 3, MUG: 7, "TEE-S": 4, "TEE-M": 0, LOOSE: 0, "SHARED-S": 0, "SHARED-M": 0, LAST: 1 });
+  const { items } = (await call("GET", `/products?marketplace=${id}&pageSize=100`)).body;
+  const named = (name: string) => items.find((p: any) => p.name === name);
+  expect(named("Mug & Saucer")).toMatchObject({
+    description: "Holds 300 ml.\nBlue", status: "draft", category: "Kitchen", brand: "Nova", images: ["https://myshop.com/mug.jpg"],
+    variants: [{ priceCents: 2000, currency: "USD", options: {} }],
+  });
+  expect(named("Product 2")).toMatchObject({ optionNames: ["Size"], variants: [{ options: { Size: "S" }, priceCents: 3000 }, { options: { Size: "M" } }] });
+  expect(named("Product 9").variants.map((v: any) => v.options.Size)).toEqual(["S", "Any"]);
+
+  expect(named("Product 11")).toMatchObject({ colorOption: "Colour", variants: [{ sku: "LAST", stock: 1, options: { Colour: "Navy" } }] });
+
+  // Again: nothing twice, and a new variation joins its product. With `update` the shop's price and stock win.
+  woo.products = [wooProduct(1, "mug", 5, { price: "22.5" }), wooProduct(2, "TEE", null, { type: "variable", attributes: [size], rows: [variation(21, "TEE-S", "S", 4), variation(25, "TEE-XL", "XL", 2)] }), wooProduct(4, "LOOSE", null)];
+  expect(await load()).toMatchObject({ added: 1, updated: 0, kept: 3, skipped: [] });
+  expect(await load(undefined, true)).toMatchObject({ added: 0, updated: 1, kept: 3 });
+  expect(await stock()).toMatchObject({ MUG: 5, "TEE-S": 4, "TEE-XL": 2 });
+  const mug = named("Mug & Saucer");
+  expect((await call("GET", `/products/${mug.id}`)).body).toMatchObject({ name: "Mug & Saucer", variants: [{ priceCents: 2250 }] });
+  expect((await call("GET", `/products/${mug.id}/movements`)).body[0]).toMatchObject({ delta: -2, reason: "correction" });
+  expect((await call("GET", `/products?marketplace=${id}&q=product 2`)).body.items[0].variants).toHaveLength(3);
+  expect(woo.calls.every((u) => !u.pathname.includes("batch"))).toBe(true);
+});
+
+test("orders the shop already took out of its stock aren't taken out twice", async () => {
+  const { id, sync, stock } = await wooShop();
+  const load = async (update = false) => (await call("POST", `/marketplaces/${id}/connection/products`, { update })).body;
+  // The shop had 10. One paid order, one waiting for its bank transfer, and one unpaid that holds nothing.
+  woo.orders = [
+    wooOrder(1, "processing", [["MUG", 2, "40"]]),
+    wooOrder(2, "on-hold", [["MUG", 1, "20"]]),
+    wooOrder(3, "pending", [["MUG", 4, "80"]]),
+    wooOrder(4, "processing", [["MUG", 5, "100"]], { date_created_gmt: "2026-01-01T00:00:00" }),
+  ];
+  woo.products = [wooProduct(1, "MUG", 7)];
+  expect((await sync()).problems).toHaveLength(1);
+  await load();
+  expect(await stock()).toMatchObject({ MUG: 10 });
+  expect((await sync()).problems).toEqual([]);
+  expect(await stock()).toMatchObject({ MUG: 8 });
+  woo.orders[1].status = "processing";
+  await sync();
+  expect(await stock()).toMatchObject({ MUG: 7 });
+  await load(true);
+  expect(await stock()).toMatchObject({ MUG: 7 });
+
+  // Cancelled in the shop, which put the units back, but not seen here yet.
+  woo.orders[0].status = "cancelled";
+  woo.products = [wooProduct(1, "MUG", 9)];
+  await load(true);
+  expect(await stock()).toMatchObject({ MUG: 7 });
+  await sync();
+  expect(await stock()).toMatchObject({ MUG: 9 });
+});
+
+test("products can't be brought in without the right, the keys, or a kind of store that has them", async () => {
+  const body = { update: false };
+  const shop = await wooShop();
+  const path = `/marketplaces/${shop.id}/connection/products`;
+  woo.refuse = { status: 401, headers: {}, text: '{"code":"woocommerce_rest_cannot_view"}' };
+  expect((await call("POST", path, body)).body.message).toContain("doesn't accept these keys");
+  woo.refuse = undefined;
+  // A failure doesn't leave it locked.
+  expect((await call("POST", path, body)).status).toBe(200);
+  const { as: connector } = await member("connector@example.com", ["marketplaces.manage"]);
+  expect((await call("POST", path, body, connector)).status).toBe(403);
+  const { as: adder } = await member("adder@example.com", ["marketplaces.manage", "products.manage"]);
+  expect((await call("POST", path, body, adder)).status).toBe(200);
+  expect((await call("POST", path, { ...body, update: true }, adder)).status).toBe(403);
+  expect((await call("POST", `/marketplaces/${await marketplace("Other")}/connection/products`, body)).status).toBe(404);
+  const { id } = await connected();
+  expect((await call("POST", `/marketplaces/${id}/connection/products`, body)).body.message).toContain("this kind of store");
+});
+
+const usd = (amount: number) => ({ shopMoney: { amount: amount.toFixed(2), currencyCode: "USD" } });
+const item = (sku: string, quantity: number, price: number, more = {}) => ({
+  sku, name: `Item ${sku}`, quantity, currentQuantity: quantity, isGiftCard: false,
+  discountedUnitPriceAfterAllDiscountsSet: usd(price), taxLines: [], ...more,
+});
+const shopifyOrder = (n: number, items: object[], more = {}) => ({
+  id: `gid://shopify/Order/${n}`, name: `#${n}`, createdAt: "2099-01-01T00:00:00Z", updatedAt: "2099", cancelledAt: null,
+  displayFinancialStatus: "PAID", displayFulfillmentStatus: "UNFULFILLED", taxesIncluded: false, phone: "+971500000000",
+  shippingAddress: { name: "Sara Ali", phone: null, company: null, address1: "1 Main St", address2: null, city: "Dubai", province: "Dubai", zip: null, countryCodeV2: "AE" },
+  billingAddress: null, fulfillments: [], lineItems: items, ...more,
+});
+const parcel = (displayStatus: string, number: string, status = "SUCCESS") => ({ status, displayStatus, trackingInfo: [{ number }] });
+const shopifyKeys = { channel: "shopify", clientId: "id", clientSecret: "secret", store: "https://admin.shopify.com/store/My-Store/orders" };
+async function shopifyStore() {
+  Object.assign(shopify, { orders: [], products: [], currency: "USD", scope: "read_orders,write_products,read_inventory", refuse: undefined, once: [], asked: [], logins: [], paused: [] });
+  const { status, body } = await call("POST", "/integrations", shopifyKeys);
+  expect(status).toBe(201);
+  await call("POST", `/marketplaces/${body.id}/products`, shirt);
+  return {
+    id: body.id as string,
+    sync: async () => (await call("POST", `/marketplaces/${body.id}/connection/sync`)).body,
+    load: async (after?: string, update = false) => (await call("POST", `/marketplaces/${body.id}/connection/products`, { after, update })).body,
+    list: async () => (await call("GET", `/orders?marketplaces=${body.id}&pageSize=100`)).body.items as any[],
+    stock: async () => Object.fromEntries((await db.variant.findMany({ where: { marketplaceId: body.id } })).map((v) => [v.sku, v.stock])),
+  };
+}
+
+test("a Shopify store is connected with the keys of its own app", async () => {
+  const { id } = await shopifyStore();
+  expect((await call("GET", `/marketplaces/${id}`)).body).toMatchObject({ name: "My Store", channel: "shopify", currency: "USD" });
+  const { body: state } = await call("GET", `/marketplaces/${id}/connection`);
+  expect(state.connection).toMatchObject({ store: "my-store.myshopify.com" });
+  expect(JSON.stringify(state)).not.toContain("secret");
+  expect(shopify.logins).toEqual([{ grant_type: "client_credentials", client_id: "id", client_secret: "secret" }]);
+
+  const said = async (more: object) => (await call("PUT", `/marketplaces/${id}/connection`, { ...shopifyKeys, ...more })).body.message;
+  for (const store of ["mystore.com", "evil.com/x.myshopify.com", "a.b.myshopify.com", "x.myshopify.com.evil.com", "admin.shopify.com", "x@evil.com"]) {
+    expect([store, await said({ store })]).toEqual([store, expect.stringContaining(".myshopify.com")]);
+  }
+  for (const [body, message] of [
+    ["Oauth error shop_not_permitted: Client credentials cannot be performed on this shop.", "different Shopify accounts"],
+    ["Oauth error app_not_installed: The application is not installed on this shop.", "isn't installed"],
+    ["Oauth error application_cannot_be_found", "doesn't accept this client ID"],
+  ] as const) {
+    shopify.refuse = new Response(body, { status: 400 });
+    expect(await said({})).toContain(message);
+  }
+  shopify.refuse = new Response("", { status: 302, headers: { location: "https://evil.com" } });
+  expect(await said({})).toContain("no Shopify store at this address");
+  shopify.refuse = undefined;
+  shopify.scope = "read_products";
+  expect(await said({})).toContain("read_orders, read_inventory");
+  shopify.scope = "read_orders,read_products,read_inventory";
+  shopify.once = [new Response(JSON.stringify({ data: { orders: null }, errors: [{ message: "This app is not approved to access the Order object.", extensions: { code: "ACCESS_DENIED" } }] }))];
+  expect(await said({})).toContain("protected customer data");
+  shopify.currency = "XOF";
+  expect(await said({})).toContain("XOF");
+});
+
+test("orders come in from Shopify and follow what happens to them", async () => {
+  const { sync, stock, list } = await shopifyStore();
+  const vat = { taxLines: [{ priceSet: usd(2) }] };
+  shopify.orders = [
+    shopifyOrder(1001, [item("sh-s", 2, 21, vat), item("", 1, 50, { isGiftCard: true })], { taxesIncluded: true }),
+    // Cash on delivery isn't paid yet.
+    shopifyOrder(1002, [item("SH-S", 1, 20)], { displayFinancialStatus: "PENDING", shippingAddress: null }),
+    shopifyOrder(1003, [item("SH-M", 2, 10, { currentQuantity: 1 })], { displayFulfillmentStatus: "FULFILLED", fulfillments: [parcel("DELIVERED", "T1"), parcel("CANCELED", "T0", "CANCELLED")] }),
+    shopifyOrder(1004, [item("SH-S", 1, 20)], { cancelledAt: "2099-01-02T00:00:00Z" }),
+    shopifyOrder(1005, [item("SH-S", 1, 20)], { displayFinancialStatus: "VOIDED" }),
+    shopifyOrder(1006, [item("SH-S", 1, 20, { currentQuantity: 0 })], { displayFinancialStatus: "REFUNDED" }),
+    shopifyOrder(1007, [item("SH-S", 1, 20)], { createdAt: "2026-01-01T00:00:00Z" }),
+    shopifyOrder(1008, [item("NOPE", 1, 20)]),
+    { name: "#1009" },
+  ].map((o) => ({ updatedAt: "2099", ...o }));
+  // Busy at first, then a customer's phone it may not show.
+  shopify.once = [
+    new Response(JSON.stringify({ errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }], extensions: { cost: { requestedQueryCost: 500, throttleStatus: { currentlyAvailable: 200, restoreRate: 100 } } } })),
+  ];
+  const { problems, connection } = await sync();
+  expect(connection.error).toBe("");
+  expect(shopify.paused).toEqual([3000]);
+  expect(problems.map((p: any) => p.reference)).toEqual(["#1008", "#1009"]);
+  expect(await stock()).toMatchObject({ "SH-S": 7, "SH-M": 2 });
+  const orders = Object.fromEntries((await list()).map((o) => [o.reference, o]));
+  expect(Object.keys(orders).sort()).toEqual(["#1001", "#1002", "#1003"]);
+  expect(orders["#1001"]).toMatchObject({ status: "new", customerName: "Sara Ali", customerPhone: "+971500000000", city: "Dubai", country: "AE" });
+  // The tax of both units is taken off: 21 - 2 / 2.
+  expect((await call("GET", `/orders/${orders["#1001"].id}`)).body.items).toMatchObject([{ quantity: 2, priceCents: 2000 }]);
+  expect(orders["#1003"]).toMatchObject({ status: "delivered", trackingNumber: "T1" });
+
+  // One is sent, one is refunded before it was, and the missing product turns up. A name that only starts alike isn't it.
+  Object.assign(shopify.orders[0], { displayFulfillmentStatus: "FULFILLED", fulfillments: [parcel("IN_TRANSIT", "T2")] });
+  Object.assign(shopify.orders[1], { displayFinancialStatus: "REFUNDED", lineItems: [item("SH-S", 1, 20, { currentQuantity: 0 })] });
+  shopify.orders[7].updatedAt = "2000";
+  shopify.orders[7].lineItems = [item("SH-M", 1, 20)];
+  shopify.orders.unshift(shopifyOrder(10080, [item("SH-M", 1, 20)], { updatedAt: "2000" }));
+  shopify.orders.pop();
+  expect((await sync()).problems).toEqual([]);
+  expect((await list()).map((o) => [o.reference, o.status]).sort()).toEqual([["#1001", "shipped"], ["#1002", "cancelled"], ["#1003", "delivered"], ["#1008", "new"]]);
+  expect(await stock()).toMatchObject({ "SH-S": 8, "SH-M": 1 });
+
+  // It signed in once for all of this, and only ever asked.
+  expect(shopify.logins).toHaveLength(1);
+  expect(shopify.asked.every((a) => a.query.startsWith("query "))).toBe(true);
+  // A pass that was withdrawn is replaced, and other trouble is told.
+  shopify.once = [new Response("", { status: 401 })];
+  expect((await sync()).connection.error).toBe("");
+  expect(shopify.logins).toHaveLength(2);
+  shopify.once = [new Response(JSON.stringify({ data: { orders: null }, errors: [{ message: "Internal", extensions: { code: "INTERNAL_SERVER_ERROR" } }] }))];
+  expect((await sync()).connection.error).toContain("INTERNAL_SERVER_ERROR");
+});
+
+test("a Shopify store can have many orders, with many items each", async () => {
+  const { sync, stock, list } = await shopifyStore();
+  shopify.orders = Array.from({ length: 51 }, (_, i) => shopifyOrder(i + 1, [item("SH-S", 1, 5)], { cancelledAt: i < 50 ? "2099-01-02T00:00:00Z" : null }));
+  shopify.orders[50].lineItems = [...Array.from({ length: 111 }, (_, i) => item("", 1, 5, { isGiftCard: true })), item("SH-S", 3, 5)];
+  expect((await sync()).problems).toEqual([]);
+  expect((await list()).map((o) => o.reference)).toEqual(["#51"]);
+  expect(await stock()).toMatchObject({ "SH-S": 7 });
+});
+
+test("products come in from Shopify with their costs, and no order counts twice", async () => {
+  const { id, sync, load, stock } = await shopifyStore();
+  const variant = (sku: string, stock: number | null, options: [string, string][] = [["Title", "Default Title"]], more = {}) => ({
+    sku, price: "20.00", inventoryQuantity: stock ?? 0, barcodes: { nodes: [{ value: "629100" }] }, selectedOptions: options.map(([name, value]) => ({ name, value })),
+    inventoryItem: { tracked: stock !== null, unitCost: { amount: "7.5" } }, ...more,
+  });
+  const product = (n: number, variants: object[], more = {}) => ({
+    id: `p${n}`, title: `Product ${n}`, descriptionHtml: "<p>Soft &amp; warm</p>", vendor: "Nova", productType: "", status: "ACTIVE", isGiftCard: false,
+    hasOnlyDefaultVariant: true, hasVariantsThatRequiresComponents: false, category: { name: "Mugs" }, options: [{ name: "Title" }],
+    media: { nodes: [{ image: { url: "https://cdn.shopify.com/mug.jpg" } }, {}] }, variants, ...more,
+  });
+  const color = { hasOnlyDefaultVariant: false, options: [{ name: "Color" }] };
+  shopify.products = [
+    product(1, [variant("MUG", 6)]),
+    product(2, Array.from({ length: 111 }, (_, i) => variant(`TEE-${i}`, 1, [["Color", `No. ${i}`]])), { ...color, status: "DRAFT" }),
+    product(3, Array.from({ length: 205 }, (_, i) => variant(`BIG-${i}`, 1, [["Color", `No. ${i}`]])), color),
+    product(4, [variant("GIFT", null)], { isGiftCard: true }),
+    product(5, [variant("SET", 1)], { hasVariantsThatRequiresComponents: true }),
+    product(6, [variant("FREE", null)]),
+    { id: "p7", title: "Odd" },
+    ...Array.from({ length: 14 }, (_, i) => product(10 + i, [variant(`MORE-${i}`, 2)])),
+  ];
+  // Shopify had 10 mugs. It took 4 out for these, and nothing for the cancelled one.
+  shopify.orders = [
+    shopifyOrder(1, [item("MUG", 3, 20)], { displayFinancialStatus: "PENDING" }),
+    shopifyOrder(2, [item("MUG", 1, 20)], { displayFinancialStatus: "VOIDED" }),
+    shopifyOrder(3, [item("MUG", 5, 20)], { cancelledAt: "2099-01-02T00:00:00Z" }),
+  ];
+  const first = await load();
+  expect(first).toMatchObject({ added: 126, uncounted: ["FREE"], read: 20, total: 21 });
+  expect(first.skipped.map((s: any) => [s.name, s.message])).toEqual([
+    ["Product 3", expect.stringContaining("more than 200")],
+    ["Product 4", expect.stringContaining("gift card")],
+    ["Product 5", expect.stringContaining("bundle")],
+    ["Odd", expect.stringContaining("can't read")],
+  ]);
+  const last = await load(first.next);
+  expect(last).toMatchObject({ added: 1, read: 1 });
+  expect(last.next).toBeUndefined();
+  expect(await stock()).toMatchObject({ MUG: 10, "TEE-110": 1, FREE: 0, "MORE-13": 2 });
+  await sync();
+  expect(await stock()).toMatchObject({ MUG: 7 });
+
+  const { items } = (await call("GET", `/products?marketplace=${id}&pageSize=100`)).body;
+  const named = (name: string) => items.find((p: any) => p.name === name);
+  expect(named("Product 1")).toMatchObject({
+    description: "Soft & warm", brand: "Nova", category: "Mugs", status: "active", optionNames: [], images: ["https://cdn.shopify.com/mug.jpg"],
+    variants: [{ priceCents: 2000, costCents: 750, barcode: "629100" }],
+  });
+  expect(named("Product 2")).toMatchObject({ status: "draft", colorOption: "Color" });
+
+  // Cancelled there and put back, not yet seen here. All of its units count, though none are left on it.
+  Object.assign(shopify.orders[0], { cancelledAt: "2099-01-03T00:00:00Z", lineItems: [item("MUG", 3, 20, { currentQuantity: 0 })] });
+  shopify.products = [product(1, [variant("MUG", 9)])];
+  await load(undefined, true);
+  await sync();
+  expect(await stock()).toMatchObject({ MUG: 10 });
+});
+
+const noonOffer = (country_code: string, amount: number | null, active_net_stock: number, is_active = true) => ({
+  offer_code: "x", country_code, business_model: "noon", is_active, active_net_stock, live_status: is_active, offer_issues: [],
+  price: amount === null ? null : { amount, currency: { ae: "AED", sa: "SAR" }[country_code] },
+});
+const noonProduct = (title: string, ...offers: object[]) => ({ partner_sku: "", sku: "Z1", title, brand: "Nova", offers });
+
+test("Noon prices and stock come in for the SKUs asked for", async () => {
+  Object.assign(noon, { offers: {}, once: [], logins: 0, calls: [], paused: [] });
+  const file = { key_id: "key-1", private_key: noonPair.privateKey, project_code: "PRJ1", channel_identifier: "c" };
+  const keys = { channel: "noon", store: "ae", keyFile: JSON.stringify(file) };
+  const said = async (more: object) => (await call("POST", "/integrations", { ...keys, ...more })).body.message;
+  for (const keyFile of ["", "{}", "not json", JSON.stringify({ ...file, private_key: "nonsense" })]) expect(await said({ keyFile })).toContain("isn't a key file");
+  expect(await said({ keyFile: JSON.stringify({ ...file, key_id: "old" }) })).toContain("doesn't accept this key file");
+  noon.once = [403];
+  expect(await said({})).toContain("Give its service account a role");
+
+  const { status, body } = await call("POST", "/integrations", keys);
+  expect(status).toBe(201);
+  const path = `/marketplaces/${body.id}/connection`;
+  expect((await call("GET", `/marketplaces/${body.id}`)).body).toMatchObject({ name: "Noon UAE", channel: "noon", currency: "AED" });
+  expect(JSON.stringify((await call("GET", path)).body)).not.toMatch(/PRIVATE|key-1|PRJ1/);
+  const { secret } = await db.connection.findUniqueOrThrow({ where: { marketplaceId: body.id } });
+  expect(secret).not.toContain("PRIVATE");
+
+  const load = async (more: object) => (await call("POST", `${path}/products`, { update: false, ...more })).body;
+  noon.offers = {
+    "MUG 1/A": noonProduct("Mug", noonOffer("sa", 90, 3), noonOffer("ae", 49.95, 12)),
+    OFF: noonProduct("Lamp", noonOffer("ae", 30, 0, false)),
+    EMPTY: noonProduct("Vase", noonOffer("ae", 30, 0)),
+    SAUDI: noonProduct("Rug", noonOffer("sa", 90, 3)),
+    UNPRICED: noonProduct("Pen", noonOffer("ae", null, 3)),
+    ODD: { title: 5 },
+    ...Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`N-${i}`, noonProduct(`Item ${i}`, noonOffer("ae", 5, 1))])),
+  };
+  const skus = [" MUG 1/A ", "mug 1/a", "OFF", "EMPTY", "SAUDI", "UNPRICED", "ODD", "GONE", ...Array.from({ length: 18 }, (_, i) => `N-${i}`)];
+  // Busy at first. The session from connecting is still good, until Noon says it isn't.
+  noon.once = [429, 401];
+  const first = await load({ skus });
+  expect(noon.paused).toEqual([2000]);
+  expect(first).toMatchObject({ added: 16, uncounted: ["OFF"], read: 20, next: "20", total: 25 });
+  expect(Object.fromEntries(first.skipped.map((s: any) => [s.name, s.message]))).toEqual({
+    SAUDI: "It isn't offered on Noon UAE.",
+    Pen: "UNPRICED has no price in the shop.",
+    ODD: expect.stringContaining("can't read"),
+    GONE: expect.stringContaining("no product with this SKU"),
+  });
+  const last = await load({ skus, after: first.next });
+  expect(last).toMatchObject({ added: 5, read: 5 });
+  expect(last.next).toBeUndefined();
+  const { items } = (await call("GET", `/products?marketplace=${body.id}&pageSize=100`)).body;
+  const named = (name: string) => items.find((p: any) => p.name === name);
+  expect(named("Mug")).toMatchObject({ brand: "Nova", status: "active", variants: [{ sku: "MUG 1/A", priceCents: 4995, currency: "AED", stock: 12 }] });
+  expect(named("Lamp")).toMatchObject({ status: "draft", variants: [{ stock: 0 }] });
+
+  // Those already here are looked up by themselves. One that is switched off keeps the stock counted here.
+  await call("POST", `/variants/${named("Lamp").variants[0].id}/stock`, { delta: 4, reason: "received" });
+  noon.offers["MUG 1/A"] = noonProduct("Mug", noonOffer("ae", 45, 9));
+  delete noon.offers["N-0"];
+  const again = await load({ update: true });
+  expect(again).toMatchObject({ added: 0, updated: 1, read: 20, total: 21, next: "20" });
+  expect(again.skipped).toEqual([{ name: "N-0", message: expect.stringContaining("no product with this SKU") }]);
+  const stock = Object.fromEntries((await db.variant.findMany({ where: { marketplaceId: body.id } })).map((v) => [v.sku, [v.stock, v.priceCents]]));
+  expect(stock).toMatchObject({ "MUG 1/A": [9, 4500], OFF: [4, 3000], "N-0": [1, 500] });
+  expect((await call("GET", `/products/${named("Mug").id}/movements`)).body[0]).toMatchObject({ delta: -3, note: "Set to Noon's stock" });
+  expect((await load({ skus: [] }))).toMatchObject({ read: 0, total: 0, added: 0 });
+
+  // It has no orders to check, so nothing tries to.
+  expect((await call("POST", `${path}/sync`)).status).toBe(409);
+  const { connection } = (await call("GET", path)).body;
+  expect(connection).toMatchObject({ store: "ae", error: "" });
+  expect(connection.checkedAt).toBeTruthy();
+  await db.connection.updateMany({ where: { marketplaceId: body.id }, data: { checkedAt: null } });
+  await syncDue(db, services);
+  expect((await call("GET", path)).body.connection).toMatchObject({ checkedAt: null, error: "" });
+  expect(noon.calls.every((p) => p.startsWith("/offer/v1/product/"))).toBe(true);
+});
+
+const siteOrder = (n: number | string, status: string, items: [string, number, unknown][], more = {}) => ({
+  reference: n, placed_at: "2099-01-01T04:00:00+04:00", status, currency: "usd", tracking_number: null,
+  customer: { name: "Sara Ali", phone: null, address: "1 Main St", city: "Dubai", country: "ae" },
+  items: items.map(([sku, quantity, price]) => ({ sku, name: "Shirt", quantity, price })), ...more,
+});
+test("a website of one's own is read when it follows the instructions", async () => {
+  Object.assign(site, { orders: [], products: [], store: { name: "My Shop", currency: "usd" }, size: 2, open: false, answer: undefined, calls: [] });
+  const keys = { channel: "website", store: "myshop.com/stoklix.php?v=2#x", key: "a-long-enough-key-123" };
+  const said = async (more: object = {}) => (await call("POST", "/integrations", { ...keys, ...more })).body.message as string;
+  expect(await said({ store: "http://myshop.com/x" })).toContain("starts with https");
+  expect(await said({ key: "short" })).toContain("at least 20");
+  expect(await said({ key: "another-long-enough-key" })).toContain("doesn't accept this key");
+  for (const [answer, message] of [
+    [{ status: 302, headers: { location: "/login?a=b" }, text: "" }, "forwards to https://myshop.com/login."],
+    [{ status: 404, headers: {}, text: "" }, "nothing at this address"],
+    [{ status: 500, headers: {}, text: "" }, "error (500) for list=store"],
+    [{ status: 200, headers: {}, text: "<html>" }, "isn't JSON"],
+    [{ status: 200, headers: {}, text: '{"name":"x"}' }, "list=store isn't as described. currency"],
+  ] as const) {
+    site.answer = answer;
+    expect(await said()).toContain(message);
+  }
+  site.answer = undefined;
+  site.orders = [{ ...siteOrder(1, "paid", []) }];
+  expect(await said()).toContain("status:");
+  site.orders = [];
+  site.products = [{ name: "Mug", variants: [{ sku: "MUG", price: "AED 5" }] }];
+  expect(await said()).toContain("variants.0.price: ");
+  site.products = [];
+  site.open = true;
+  expect(await said()).toContain("anyone could read your orders");
+  site.open = false;
+
+  const { status, body } = await call("POST", "/integrations", keys);
+  expect(status).toBe(201);
+  expect((await call("GET", `/marketplaces/${body.id}`)).body).toMatchObject({ name: "My Shop", channel: "website", currency: "USD" });
+  const path = `/marketplaces/${body.id}/connection`;
+  expect((await call("GET", path)).body.connection.store).toBe("https://myshop.com/stoklix.php?v=2");
+  expect(site.calls.at(-1)!.searchParams.get("v")).toBe("2");
+  const sync = async () => (await call("POST", `${path}/sync`)).body;
+  const load = async (more = {}) => (await call("POST", `${path}/products`, { update: false, ...more })).body;
+  const stock = async () => Object.fromEntries((await db.variant.findMany({ where: { marketplaceId: body.id } })).map((v) => [v.sku, v.stock]));
+
+  // The website had 10 mugs and took 3 out: 2 for one order that is here as a problem, 1 for one not seen yet.
+  site.orders = [siteOrder(1, "new", [["MUG", 2, 20]], { changed: "2000" })];
+  site.orders[0].changed = "9";
+  expect((await sync()).problems).toMatchObject([{ reference: "1" }]);
+  site.orders[0].changed = "2000";
+  site.orders.push(
+    siteOrder("A-2", "shipped", [["mug", 1, "19.99"]], { tracking_number: "T1" }),
+    siteOrder(3, "waiting", [["MUG", 4, 20]]),
+    siteOrder(4, "new", [["MUG", -1, 20]]),
+  );
+  site.products = [
+    { name: "Mug", description: "<b>Blue</b>", images: null, variants: [{ sku: "MUG", price: 20, cost: "8.5", stock: 7 }] },
+    { name: "Shirt", variants: [{ sku: "T-S", options: { Size: "S", Colour: "Navy" }, price: 5, stock: 3 }, { sku: 77, options: { size: "M" }, price: 5, stock: null }] },
+    { name: "Bad", variants: [] },
+    { name: "Vase", status: "draft", variants: [{ sku: "", price: 5 }] },
+  ];
+  const first = await load();
+  expect(first).toMatchObject({ added: 3, uncounted: ["77"], read: 2, next: "2", total: 4 });
+  const last = await load({ after: "2" });
+  expect(last).toMatchObject({ added: 0, skipped: [{ name: "Bad", message: expect.stringContaining("variants:") }, { name: "Vase" }] });
+  expect(last.next).toBeUndefined();
+  expect(await stock()).toEqual({ MUG: 10, "T-S": 3, 77: 0 });
+  const { items } = (await call("GET", `/products?marketplace=${body.id}`)).body;
+  expect(items.find((p: any) => p.name === "Mug")).toMatchObject({ description: "Blue", variants: [{ priceCents: 2000, costCents: 850 }] });
+  expect(items.find((p: any) => p.name === "Shirt")).toMatchObject({ colorOption: "Colour", variants: [{ options: { Size: "S", Colour: "Navy" } }, { options: { Size: "M", Colour: "Any" } }] });
+
+  const { problems } = await sync();
+  expect(problems).toEqual([{ reference: "4", message: expect.stringContaining("items.0.quantity") }]);
+  expect(await stock()).toMatchObject({ MUG: 7 });
+  const orders = (await call("GET", `/orders?marketplace=${body.id}`)).body.items;
+  expect(Object.fromEntries(orders.map((o: any) => [o.reference, [o.status, o.trackingNumber, o.country]]))).toEqual({ 1: ["new", "", "AE"], "A-2": ["shipped", "T1", "AE"] });
+  Object.assign(site.orders[0], { status: "cancelled", changed: "9" });
+  site.orders.pop();
+  expect((await sync()).problems).toEqual([]);
+  expect(await stock()).toMatchObject({ MUG: 9 });
+});
+
+test("the instructions for a website's developer are what is really read", async () => {
+  const { websiteGuide } = await import("../../web/lib/website-guide.ts");
+  const answers = [...websiteGuide.matchAll(/^\{.*\}$|^\{[\s\S]*?^\}$/gm)].map(([json]) => JSON.parse(json));
+  expect(answers).toHaveLength(3);
+  const get = async (address: string, headers: Record<string, string>) =>
+    headers.authorization
+      ? { status: 200, headers: {}, text: JSON.stringify(answers[["store", "orders", "products"].indexOf(new URL(address).searchParams.get("list")!)]) }
+      : { status: 401, headers: {}, text: "" };
+  const example = createWebsite(get);
+  expect(await example.check({ key: "x" }, "https://myshop.com/")).toEqual({ name: "My Shop", currency: "AED" });
+  const store = await example.open({ key: "x" }, "https://myshop.com/");
+  expect(await store.order("1001")).toMatchObject({ order: { status: "new", items: [{ sku: "SHIRT-S", quantity: 2, price: { amount: 49.5, currency: "AED" } }] } });
+  expect(await store.products()).toMatchObject({ skipped: [], total: 1, products: [{ optionNames: ["Size", "Color"], variants: [{ stock: 12, cost: 20 }] }] });
+});
+
+test("a shop's address can't lead into our own network", async () => {
+  for (const ip of ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "fd00::1", "fe80::1", "nonsense"]) {
+    expect(isPublic(ip), ip).toBe(false);
+  }
+  for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) expect(isPublic(ip), ip).toBe(true);
+  for (const address of ["http://shop.com", "https://127.0.0.1/", "https://[::1]/", "https://shop.com:8443/", "https://2130706433/"]) {
+    expect(() => publicGet(address, {}), address).toThrow("starts with https");
+  }
+  // Its name leads to this machine.
+  await expect(publicGet("https://localhost/", {})).rejects.toThrow("public internet");
 });

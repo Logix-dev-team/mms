@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { HttpError } from "../errors.ts";
+import { StoreError } from "./errors.ts";
+import type { Read, Source } from "./sync.ts";
 
 const regions = {
   na: "https://sellingpartnerapi-na.amazon.com",
@@ -64,9 +65,44 @@ const ordersPage = z.object({
   pagination: z.object({ nextToken: z.string().optional() }).optional(),
   lastUpdatedBefore: z.coerce.date().optional(),
 });
-/** Readable even when the rest of an order isn't. */
-export const orderNumber = (data: unknown) => z.object({ orderId: z.string().min(1) }).safeParse(data).data?.orderId;
-export const readOrder = (data: unknown) => amazonOrder.safeParse(data);
+/** `country` is where the store is, for orders that don't say where they go. */
+export function readOrder(data: unknown, country?: string): Read {
+  // The number is readable even when the rest of an order isn't.
+  const reference = z.object({ orderId: z.string().min(1) }).safeParse(data).data?.orderId;
+  const parsed = amazonOrder.safeParse(data);
+  if (!parsed.success) return { reference };
+  const order = parsed.data;
+  const packages = order.packages ?? [];
+  const delivered = packages.length > 0 && packages.every((p) => p.packageStatus?.status === "DELIVERED");
+  const free = order.associatedOrders?.some((o) => o.associationType === "REPLACEMENT_ORIGINAL_ID");
+  const address = order.recipient?.deliveryAddress;
+  const statuses: Record<string, "new" | "shipped" | "delivered" | "cancelled"> = {
+    UNSHIPPED: "new",
+    PARTIALLY_SHIPPED: "new",
+    SHIPPED: delivered ? "delivered" : "shipped",
+    CANCELLED: "cancelled",
+  };
+  return {
+    reference,
+    order: {
+      reference: order.orderId,
+      placedAt: order.createdTime,
+      status: statuses[order.fulfillment?.fulfillmentStatus ?? ""] ?? "waiting",
+      trackingNumber: [...new Set(packages.flatMap((p) => p.trackingNumber ?? []))].join(", "),
+      country: address?.countryCode ?? country,
+      city: address?.city,
+      items: order.orderItems.map(({ quantityOrdered, product }) => {
+        const price = product.price?.unitPrice;
+        return {
+          sku: product.sellerSku ?? "",
+          title: product.title ?? "",
+          quantity: quantityOrdered,
+          price: price ? { amount: price.amount, currency: price.currencyCode } : free ? { amount: 0 } : undefined,
+        };
+      }),
+    },
+  };
+}
 
 const errorsSaid = z.object({ errors: z.array(z.object({ message: z.string(), details: z.string().optional() })) });
 
@@ -98,13 +134,6 @@ const examples: Record<
   fe: { search: { createdAfter: "2024-12-25T00:00:00Z", marketplaceIds: "A1VC38T7YXB528", includedData: most } },
 };
 
-/** Something Amazon said no to, in words for the person who connected it. */
-export class AmazonError extends HttpError {
-  constructor(message: string) {
-    super(400, message);
-  }
-}
-
 /** A seller's own app on Amazon, and the token that lets it into their account. */
 export const amazonKeys = z.object({
   clientId: z.string().trim().min(1, "Enter the client ID.").max(400),
@@ -119,7 +148,7 @@ export function createAmazon(send: typeof fetch = fetch) {
     try {
       return await send(url, { ...init, signal: AbortSignal.timeout(30_000) });
     } catch {
-      throw new AmazonError("Amazon couldn't be reached. It will be tried again.");
+      throw new StoreError("Amazon couldn't be reached. It will be tried again.");
     }
   };
 
@@ -137,12 +166,12 @@ export function createAmazon(send: typeof fetch = fetch) {
     const body = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
     if (!res.ok || !body.access_token) {
       if (body.error === "invalid_grant") {
-        throw new AmazonError("Amazon doesn't accept this refresh token. Make a new one and connect again.");
+        throw new StoreError("Amazon doesn't accept this refresh token. Make a new one and connect again.");
       }
       if (body.error === "invalid_client" || body.error === "unauthorized_client") {
-        throw new AmazonError("Amazon doesn't accept this client ID and secret. Copy both again from Develop Apps.");
+        throw new StoreError("Amazon doesn't accept this client ID and secret. Copy both again from Develop Apps.");
       }
-      throw new AmazonError(`Amazon's sign-in didn't work (${res.status}). It will be tried again.`);
+      throw new StoreError(`Amazon's sign-in didn't work (${res.status}). It will be tried again.`);
     }
 
     const get = async (path: string, sandbox = false) => {
@@ -158,15 +187,15 @@ export function createAmazon(send: typeof fetch = fetch) {
       if (sandbox) {
         const said = errorsSaid.safeParse(await answer.json().catch(() => undefined)).data?.errors[0];
         const why = [said?.message, said?.details].filter(Boolean).join(" ").slice(0, 400);
-        throw new AmazonError(`Amazon accepted the keys, but its sandbox answered with error ${answer.status}. ${why}`.trim());
+        throw new StoreError(`Amazon accepted the keys, but its sandbox answered with error ${answer.status}. ${why}`.trim());
       }
       if (answer.status === 403) {
-        throw new AmazonError(
+        throw new StoreError(
           "Amazon refused access to this account's orders. The app has to be a production app, not a sandbox one, with the role Inventory and Order Tracking. The store has to be one this account sells in. After adding a role, make a new refresh token.",
         );
       }
-      if (answer.status === 429) throw new AmazonError("Amazon asked us to slow down. It will be tried again.");
-      throw new AmazonError(`Amazon answered with an error (${answer.status}). It will be tried again.`);
+      if (answer.status === 429) throw new StoreError("Amazon asked us to slow down. It will be tried again.");
+      throw new StoreError(`Amazon answered with an error (${answer.status}). It will be tried again.`);
     };
 
     return {
@@ -194,12 +223,36 @@ export function createAmazon(send: typeof fetch = fetch) {
           return { orders: [...orders, z.object({ order: z.unknown() }).parse(answer).order], missed: "" };
         } catch (e) {
           // The search is what matters most, so the trial goes on with what it found.
-          if (!(e instanceof AmazonError)) throw e;
+          if (!(e instanceof StoreError)) throw e;
           return { orders, missed: e.message };
         }
       },
     };
   }
-  return { signIn };
+
+  return {
+    name: "Amazon",
+    signIn,
+    async check(keys, store) {
+      // Asks for orders once, so that a wrong key, store or role shows up now and not later.
+      await (await signIn(keys, store as Store)).ordersSince(new Date(Date.now() - 5 * 60_000));
+      return stores[store as Store];
+    },
+    async open(keys, store) {
+      const account = await signIn(keys, store as Store);
+      const { country } = stores[store as Store];
+      return {
+        async *changes(since) {
+          let page: string | undefined;
+          do {
+            const found = await account.ordersSince(since, page);
+            yield { orders: found.orders.map((o) => readOrder(o, country)), until: found.lastUpdatedBefore };
+            page = found.pagination?.nextToken;
+          } while (page);
+        },
+        order: async (reference) => readOrder(await account.order(reference), country),
+      };
+    },
+  } satisfies Source<AmazonKeys> & { signIn: typeof signIn };
 }
 export type Amazon = ReturnType<typeof createAmazon>;

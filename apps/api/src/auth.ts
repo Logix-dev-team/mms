@@ -1,12 +1,10 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, lt, ne } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db, Tx } from "./db/index.ts";
-import { sessions, users } from "./db/schema.ts";
 import { HttpError } from "./errors.ts";
 
 export type User = { id: string; name: string; email: string; avatar: string | null };
-export const publicUser = { id: users.id, name: users.name, email: users.email, avatar: users.avatar };
+export const publicUser = { id: true, name: true, email: true, avatar: true } as const;
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -46,47 +44,40 @@ function setCookie(reply: FastifyReply, token: string, maxAge: number) {
   reply.header("set-cookie", `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`);
 }
 
-export async function startSession(db: Db | Tx, reply: FastifyReply, userId: string, workspaceId?: string) {
+export async function startSession(db: Tx, reply: FastifyReply, userId: string, workspaceId?: string) {
   const token = randomBytes(32).toString("base64url");
   const maxAge = SESSION_DAYS * 24 * 60 * 60;
-  await db.delete(sessions).where(lt(sessions.expiresAt, new Date()));
-  await db
-    .insert(sessions)
-    .values({ tokenHash: hashToken(token), userId, workspaceId, expiresAt: new Date(Date.now() + maxAge * 1000) });
+  await db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+  const expiresAt = new Date(Date.now() + maxAge * 1000);
+  await db.session.create({ data: { tokenHash: hashToken(token), userId, workspaceId, expiresAt } });
   setCookie(reply, token, maxAge);
 }
 
 export async function endSession(db: Db, req: FastifyRequest, reply: FastifyReply) {
   const token = sessionToken(req);
-  if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+  if (token) await db.session.deleteMany({ where: { tokenHash: hashToken(token) } });
   setCookie(reply, "", 0);
 }
 
 /** The user's sessions besides the one making this request: the other browsers they are signed in on. */
-export const otherSessions = (req: FastifyRequest) =>
-  and(
-    eq(sessions.userId, req.user!.id),
-    gt(sessions.expiresAt, new Date()),
-    ne(sessions.tokenHash, hashToken(sessionToken(req) ?? "")),
-  );
+export const otherSessions = (req: FastifyRequest) => ({
+  userId: req.user!.id,
+  expiresAt: { gt: new Date() },
+  tokenHash: { not: hashToken(sessionToken(req) ?? "") },
+});
 
 /** Who is making the request, and the workspace they last chose. */
 export async function signedIn(db: Db, req: FastifyRequest) {
   const token = sessionToken(req);
   if (!token) return undefined;
-  const [row] = await db
-    .select({ user: publicUser, workspaceId: sessions.workspaceId })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.userId))
-    .where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date())));
-  return row;
+  return db.session.findUnique({
+    where: { tokenHash: hashToken(token), expiresAt: { gt: new Date() } },
+    select: { workspaceId: true, user: { select: publicUser } },
+  });
 }
 
-export async function chooseWorkspace(db: Db | Tx, req: FastifyRequest, workspaceId: string) {
-  await db
-    .update(sessions)
-    .set({ workspaceId })
-    .where(eq(sessions.tokenHash, hashToken(sessionToken(req) ?? "")));
+export async function chooseWorkspace(db: Tx, req: FastifyRequest, workspaceId: string) {
+  await db.session.updateMany({ where: { tokenHash: hashToken(sessionToken(req) ?? "") }, data: { workspaceId } });
 }
 
 /** Limits password guessing per account. Kept in memory, so it resets when the API restarts. */

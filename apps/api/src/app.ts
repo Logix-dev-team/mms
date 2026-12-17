@@ -4,7 +4,7 @@ import { guardRoutes } from "./access.ts";
 import type { Db } from "./db/index.ts";
 import { fromDatabaseError, HttpError } from "./errors.ts";
 import { advertisingRoutes } from "./routes/advertising.ts";
-import type { Services } from "./amazon/sync.ts";
+import type { Services } from "./sync.ts";
 import { connectionRoutes } from "./routes/connections.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { dashboardRoutes } from "./routes/dashboard.ts";
@@ -44,7 +44,7 @@ export function buildApp(db: Db, uploadDirectory: string, services: Services, op
   guardRoutes(app, db);
 
   app.get("/health", { config: { access: "public" } }, async () => {
-    await db.execute("select 1");
+    await db.$queryRaw`select 1`;
     return { ok: true };
   });
   app.register(authRoutes(db));

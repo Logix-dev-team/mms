@@ -1,9 +1,8 @@
-import { sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { can, inScope, scopeOf, workspaceOf } from "../access.ts";
-import type { Db } from "../db/index.ts";
-import { campaignDays, campaigns, marketplaces, orderItems, orders, products, variants } from "../db/schema.ts";
+import { sql, type Db, type Sql } from "../db/index.ts";
 import { HttpError } from "../errors.ts";
+import { Prisma } from "../generated/prisma/client.ts";
 import { daysAgo, reportCurrency, soldItems, today } from "../reports.ts";
 import { channelQuery, reportParams } from "../schemas.ts";
 import { timeZone } from "../time-zone.ts";
@@ -31,8 +30,8 @@ type Mover = {
 };
 
 /** Cents as an amount a spreadsheet can add up. */
-const amount = (cents: ReturnType<typeof sql>) => sql`(${cents})::float8 / 100`;
-const dayOf = (column: ReturnType<typeof sql>) => sql`to_char(${column} at time zone ${timeZone}, 'YYYY-MM-DD')`;
+const amount = (cents: Sql) => sql`(${cents})::float8 / 100`;
+const dayOf = (column: Sql) => sql`to_char(${column} at time zone ${timeZone}, 'YYYY-MM-DD')`;
 
 export const growthRoutes =
   (db: Db): FastifyPluginAsyncZod =>
@@ -53,7 +52,7 @@ export const growthRoutes =
       const cents = sql`-m.delta::bigint * m.price_cents`;
 
       const [totals, months, movers] = await Promise.all([
-        db.execute<Totals & { current: boolean }>(sql`
+        db.$queryRaw<(Totals & { current: boolean })[]>`
           select
             ${isCurrent} as current,
             sum(${cents})::float8 as revenue,
@@ -61,8 +60,8 @@ export const growthRoutes =
             count(distinct coalesce(m.order_id, m.id))::int as orders
           ${inPeriods}
           group by 1
-        `),
-        db.execute<{ month: string; revenue: number; units: number }>(sql`
+        `,
+        db.$queryRaw<{ month: string; revenue: number; units: number }[]>`
           with by_month as (
             select
               date_trunc('month', m.created_at at time zone ${timeZone}) as starts,
@@ -78,8 +77,8 @@ export const growthRoutes =
           from generate_series(${firstMonth}, ${today}::timestamp, interval '1 month') as month
           left join by_month b on b.starts = month
           order by month
-        `),
-        db.execute<Mover>(sql`
+        `,
+        db.$queryRaw<Mover[]>`
           with by_product as (
             select
               p.id,
@@ -99,14 +98,14 @@ export const growthRoutes =
             json_build_object('id', k.id, 'name', k.name, 'channel', k.channel) as marketplace,
             r.current, r.previous
           from ranked r
-          join ${products} p on p.id = r.id
-          join ${marketplaces} k on k.id = p.marketplace_id
+          join products p on p.id = r.id
+          join marketplaces k on k.id = p.marketplace_id
           where (r.current > r.previous and r.best <= ${MOVERS}) or (r.current < r.previous and r.worst <= ${MOVERS})
           order by abs(r.current - r.previous) desc, p.name
-        `),
+        `,
       ]);
       const read = (current: boolean): Totals => {
-        const { revenue = 0, units = 0, orders = 0 } = totals.rows.find((r) => r.current === current) ?? {};
+        const { revenue = 0, units = 0, orders = 0 } = totals.find((r) => r.current === current) ?? {};
         return { revenue, units, orders };
       };
       return {
@@ -114,9 +113,9 @@ export const growthRoutes =
         currencies,
         current: read(true),
         previous: read(false),
-        months: months.rows,
-        growing: movers.rows.filter((p) => p.current > p.previous),
-        slowing: movers.rows.filter((p) => p.current < p.previous),
+        months,
+        growing: movers.filter((p) => p.current > p.previous),
+        slowing: movers.filter((p) => p.current < p.previous),
       };
     });
 
@@ -131,83 +130,89 @@ export const growthRoutes =
       const scope = scopeOf(req, chosen);
       const since = daysAgo(days - 1);
       const queries = {
-        sales: () => sql`
-          select
-            ${dayOf(sql`m.created_at`)} as "Date",
-            k.name as "Marketplace",
-            p.name as "Product",
-            v.sku as "SKU",
-            o.number as "Order",
-            -m.delta as "Units",
-            m.currency as "Currency",
-            ${amount(sql`m.price_cents`)} as "Unit price",
-            ${amount(sql`-m.delta::bigint * m.price_cents`)} as "Revenue",
-            ${amount(sql`m.cost_cents`)} as "Unit cost",
-            ${amount(sql`-m.delta::bigint * (m.price_cents - m.cost_cents)`)} as "Gross profit"
-          ${soldItems(since, scope, sql`join ${marketplaces} k on k.id = p.marketplace_id`)}
-          order by m.created_at desc, v.sku
-        `,
-        orders: () => sql`
-          select
-            ${dayOf(sql`o.created_at`)} as "Date",
-            o.number as "Order",
-            o.reference as "Marketplace order number",
-            k.name as "Marketplace",
-            case o.status when 'new' then 'pending' else o.status::text end as "Status",
-            o.customer_name as "Customer",
-            o.country as "Country",
-            o.city as "City",
-            o.tracking_number as "Tracking number",
-            coalesce(i.units, 0)::float8 as "Units",
-            o.currency as "Currency",
-            ${amount(sql`coalesce(i.cents, 0)`)} as "Total"
-          from ${orders} o
-          join ${marketplaces} k on k.id = o.marketplace_id
+        sales: () => ({
+          columns: {
+            Date: dayOf(sql`m.created_at`),
+            Marketplace: sql`k.name`,
+            Product: sql`p.name`,
+            SKU: sql`v.sku`,
+            Order: sql`o.number`,
+            Units: sql`-m.delta`,
+            Currency: sql`m.currency`,
+            "Unit price": amount(sql`m.price_cents`),
+            Revenue: amount(sql`-m.delta::bigint * m.price_cents`),
+            "Unit cost": amount(sql`m.cost_cents`),
+            "Gross profit": amount(sql`-m.delta::bigint * (m.price_cents - m.cost_cents)`),
+          },
+          from: sql`${soldItems(since, scope, sql`join marketplaces k on k.id = p.marketplace_id`)}
+          order by m.created_at desc, v.sku`,
+        }),
+        orders: () => ({
+          columns: {
+            Date: dayOf(sql`o.created_at`),
+            Order: sql`o.number`,
+            "Marketplace order number": sql`o.reference`,
+            Marketplace: sql`k.name`,
+            Status: sql`case o.status when 'new' then 'pending' else o.status::text end`,
+            Customer: sql`o.customer_name`,
+            Country: sql`o.country`,
+            City: sql`o.city`,
+            "Tracking number": sql`o.tracking_number`,
+            Units: sql`coalesce(i.units, 0)::float8`,
+            Currency: sql`o.currency`,
+            Total: amount(sql`coalesce(i.cents, 0)`),
+          },
+          from: sql`from orders o
+          join marketplaces k on k.id = o.marketplace_id
           left join (
             select order_id, sum(quantity) as units, sum(quantity::bigint * price_cents) as cents
-            from ${orderItems} group by order_id
+            from order_items group by order_id
           ) i on i.order_id = o.id
           where o.created_at >= ${since} and ${inScope(sql`o.marketplace_id`, scope)}
-          order by o.number desc
-        `,
-        inventory: () => sql`
-          select
-            k.name as "Marketplace",
-            p.name as "Product",
-            v.sku as "SKU",
-            v.barcode as "Barcode",
-            p.status::text as "Status",
-            v.stock as "Stock",
-            v.low_stock_at as "Low at",
-            v.currency as "Currency",
-            ${amount(sql`v.price_cents`)} as "Selling price",
-            ${amount(sql`v.cost_cents`)} as "Unit cost",
-            ${amount(sql`v.stock::bigint * v.price_cents`)} as "Value at selling price"
-          from ${variants} v
-          join ${products} p on p.id = v.product_id
-          join ${marketplaces} k on k.id = v.marketplace_id
+          order by o.number desc`,
+        }),
+        inventory: () => ({
+          columns: {
+            Marketplace: sql`k.name`,
+            Product: sql`p.name`,
+            SKU: sql`v.sku`,
+            Barcode: sql`v.barcode`,
+            Status: sql`p.status::text`,
+            Stock: sql`v.stock`,
+            "Low at": sql`v.low_stock_at`,
+            Currency: sql`v.currency`,
+            "Selling price": amount(sql`v.price_cents`),
+            "Unit cost": amount(sql`v.cost_cents`),
+            "Value at selling price": amount(sql`v.stock::bigint * v.price_cents`),
+          },
+          from: sql`from variants v
+          join products p on p.id = v.product_id
+          join marketplaces k on k.id = v.marketplace_id
           where ${inScope(sql`v.marketplace_id`, scope)}
-          order by k.created_at, p.name, p.id, v.position
-        `,
-        advertising: () => sql`
-          select
-            to_char(d.date, 'YYYY-MM-DD') as "Date",
-            c.name as "Campaign",
-            k.name as "Marketplace",
-            c.currency as "Currency",
-            ${amount(sql`d.spend_cents`)} as "Ad spend",
-            ${amount(sql`d.sales_cents`)} as "Ad sales",
-            d.clicks as "Clicks",
-            d.conversions as "Conversions"
-          from ${campaignDays} d
-          join ${campaigns} c on c.id = d.campaign_id
-          join ${marketplaces} k on k.id = c.marketplace_id
+          order by k.created_at, p.name, p.id, v.position`,
+        }),
+        advertising: () => ({
+          columns: {
+            Date: sql`to_char(d.date, 'YYYY-MM-DD')`,
+            Campaign: sql`c.name`,
+            Marketplace: sql`k.name`,
+            Currency: sql`c.currency`,
+            "Ad spend": amount(sql`d.spend_cents`),
+            "Ad sales": amount(sql`d.sales_cents`),
+            Clicks: sql`d.clicks`,
+            Conversions: sql`d.conversions`,
+          },
+          from: sql`from campaign_days d
+          join campaigns c on c.id = d.campaign_id
+          join marketplaces k on k.id = c.marketplace_id
           where d.date > ${today} - ${days}::int and ${inScope(sql`c.marketplace_id`, scope)}
-          order by d.date desc, c.name
-        `,
+          order by d.date desc, c.name`,
+        }),
       };
-      const { fields, rows } = await db.execute<Record<string, string | number | null>>(queries[name]());
-      const columns = fields.map((f) => f.name).filter((c) => c !== "Unit cost" || can(req, "sales.view"));
+      const { columns: values, from } = queries[name]();
+      const columns = Object.keys(values).filter((c) => c !== "Unit cost" || can(req, "sales.view"));
+      const selected = Object.entries<Sql>(values).map(([heading, value]) => sql`${value} as ${Prisma.raw(`"${heading}"`)}`);
+      const rows = await db.$queryRaw<Record<string, string | number | null>[]>`select ${Prisma.join(selected)} ${from}`;
       return { columns, rows: rows.map((row) => columns.map((c) => row[c] ?? "")) };
     });
   };

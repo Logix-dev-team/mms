@@ -38,7 +38,7 @@ const nothingToUpdate = "Send at least one field to update.";
 export const idParams = z.object({ id: z.uuid() });
 
 /** Where a marketplace sells. The website has a logo for each. A warehouse only holds stock. */
-export const channels = ["amazon", "noon", "shopify", "website", "warehouse", "other"] as const;
+export const channels = ["amazon", "noon", "shopify", "wordpress", "website", "warehouse", "other"] as const;
 
 export const marketplaceCreate = z.object({
   name,
@@ -96,7 +96,7 @@ export const productCreate = productFields
       .refine(differ, "Option names must be different.")
       .optional(),
     colorOption: optionText.nullable().optional(),
-    variants: z.array(variantCreate).min(1, "Add at least one variant.").max(200),
+    variants: z.array(variantCreate).min(1, "Add at least one variant.").max(200, "A product can have up to 200 variants."),
   })
   .refine(
     (p) => !p.colorOption || p.optionNames?.includes(p.colorOption),

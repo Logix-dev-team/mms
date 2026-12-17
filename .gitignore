@@ -18,6 +18,9 @@ dist/
 build/
 *.tsbuildinfo
 
+# Prisma client, written by npm install
+/apps/api/src/generated/
+
 # Tests
 coverage/
 

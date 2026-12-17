@@ -6,6 +6,7 @@ const tile: Record<Channel, string> = {
   amazon: "bg-[#131921]",
   noon: "bg-[#feee00]",
   shopify: "bg-white ring-1 ring-inset ring-border",
+  wordpress: "bg-[#21759b]",
   website: "bg-primary text-primary-foreground",
   warehouse: "bg-[#0f766e] text-white",
   other: "bg-foreground text-background",
@@ -55,6 +56,14 @@ const logos: Record<Channel, React.ReactNode> = {
       />
     </svg>
   ),
+  wordpress: (
+    <svg viewBox="0 0 24 24" className="size-[78%]">
+      <circle cx="12" cy="12" r="10.6" fill="none" stroke="#fff" strokeWidth="1.5" />
+      <text x="12" y="17" textAnchor="middle" fill="#fff" fontFamily="Georgia, serif" fontSize="14" fontWeight="700">
+        W
+      </text>
+    </svg>
+  ),
   website: <ShoppingBag className="size-[58%]" strokeWidth={2} />,
   warehouse: <Warehouse className="size-[62%]" strokeWidth={2} />,
   other: <Layers className="size-[58%]" strokeWidth={2} />,
@@ -64,6 +73,7 @@ const channels: { value: Channel; label: string }[] = [
   { value: "amazon", label: "Amazon" },
   { value: "noon", label: "Noon" },
   { value: "shopify", label: "Shopify" },
+  { value: "wordpress", label: "WordPress" },
   { value: "website", label: "Website" },
   { value: "warehouse", label: "Warehouse" },
   { value: "other", label: "Other marketplace" },

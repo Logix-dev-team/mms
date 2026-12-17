@@ -1,9 +1,8 @@
-import { and, asc, desc, eq, exists, getTableColumns, ilike, inArray, or, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import { inScope, scopeOf } from "../access.ts";
-import type { Db } from "../db/index.ts";
-import { marketplaces, orderItems, orders, products, variants } from "../db/schema.ts";
+import { ofScope, scopeOf } from "../access.ts";
+import { containing, lockRow, type Db } from "../db/index.ts";
 import { conflict, HttpError, notFound } from "../errors.ts";
+import type { Prisma } from "../generated/prisma/client.ts";
 import { placeOrder, putBack } from "../orders.ts";
 import { orderSummary } from "../reports.ts";
 import {
@@ -26,69 +25,46 @@ const nextStatuses: Record<OrderStatus, OrderStatus[]> = {
   returned: [],
 };
 
+/** A search for "#1042" or "1042" finds that order. Anything that can't be one of our numbers finds none. */
+function orderNumber(q: string) {
+  const digits = q.replace(/^#/, "");
+  return /^[1-9]\d{0,8}$/.test(digits) ? [{ number: Number(digits) }] : [];
+}
+
 export const orderRoutes =
   (db: Db): FastifyPluginAsyncZod =>
   async (app) => {
-    const withMarketplace = () =>
-      db
-        .select({
-          ...getTableColumns(orders),
-          marketplace: { id: marketplaces.id, name: marketplaces.name, channel: marketplaces.channel },
-        })
-        .from(orders)
-        .innerJoin(marketplaces, eq(marketplaces.id, orders.marketplaceId));
+    const marketplace = { select: { id: true, name: true, channel: true } } as const;
 
     /** Orders from every marketplace, or from the one given, newest first. */
     app.get("/orders", { config: { access: "orders.view" }, schema: { querystring: orderQuery } }, async (req) => {
-      const { marketplace, q, status, page, pageSize } = req.query;
-      const pattern = q && `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-      const where = and(
-        inScope(orders.marketplaceId, scopeOf(req, marketplace ? [marketplace] : undefined)),
-        status ? eq(orders.status, status) : undefined,
-        pattern
-          ? or(
-              sql`${orders.number}::text = ${q.replace(/^#/, "")}`,
-              ilike(orders.reference, pattern),
-              ilike(orders.customerName, pattern),
-              ilike(orders.customerPhone, pattern),
-              ilike(orders.trackingNumber, pattern),
-              ilike(orders.city, pattern),
-              exists(
-                db
-                  .select({ one: sql`1` })
-                  .from(orderItems)
-                  .where(
-                    and(
-                      eq(orderItems.orderId, orders.id),
-                      or(ilike(orderItems.sku, pattern), ilike(orderItems.productName, pattern)),
-                    ),
-                  ),
-              ),
-            )
-          : undefined,
-      );
-      const [total, rows] = await Promise.all([
-        db.$count(orders, where),
-        withMarketplace()
-          .where(where)
-          .orderBy(desc(orders.createdAt), desc(orders.number))
-          .limit(pageSize)
-          .offset((page - 1) * pageSize),
+      const { marketplace: chosen, q, status, page, pageSize } = req.query;
+      const where: Prisma.OrderWhereInput = {
+        marketplace: ofScope(scopeOf(req, chosen ? [chosen] : undefined)),
+        status,
+        ...(q && {
+          OR: [
+            ...orderNumber(q),
+            { reference: containing(q) },
+            { customerName: containing(q) },
+            { customerPhone: containing(q) },
+            { trackingNumber: containing(q) },
+            { city: containing(q) },
+            { items: { some: { OR: [{ sku: containing(q) }, { productName: containing(q) }] } } },
+          ],
+        }),
+      };
+      const [total, items] = await Promise.all([
+        db.order.count({ where }),
+        db.order.findMany({
+          where,
+          include: { marketplace, items: { orderBy: { position: "asc" } } },
+          orderBy: [{ createdAt: "desc" }, { number: "desc" }],
+          take: pageSize,
+          skip: (page - 1) * pageSize,
+        }),
       ]);
-      const itemRows = rows.length
-        ? await db
-            .select()
-            .from(orderItems)
-            .where(
-              inArray(
-                orderItems.orderId,
-                rows.map((o) => o.id),
-              ),
-            )
-            .orderBy(asc(orderItems.position))
-        : [];
-      const byOrder = Map.groupBy(itemRows, (i) => i.orderId);
-      return { total, page, pageSize, items: rows.map((o) => ({ ...o, items: byOrder.get(o.id) ?? [] })) };
+      return { total, page, pageSize, items };
     });
 
     /** Order counts for the Orders page. */
@@ -97,30 +73,18 @@ export const orderRoutes =
     /** Records an order and takes its items out of stock. Nothing is saved when any item is short. */
     app.post("/marketplaces/:id/orders", { config: { access: "orders.manage" }, schema: { params: idParams, body: orderCreate } }, async (req, reply) => {
       const { items, ...fields } = req.body;
-      const created = await db.transaction(async (tx) => {
-        const [marketplace] = await tx
-          .select({ id: marketplaces.id, workspaceId: marketplaces.workspaceId })
-          .from(marketplaces)
-          .where(eq(marketplaces.id, req.params.id));
+      const created = await db.$transaction(async (tx) => {
+        const marketplace = await tx.marketplace.findUnique({ where: { id: req.params.id } });
         if (!marketplace) throw notFound("Marketplace");
 
-        const found = await tx
-          .select({ variant: variants, product: products })
-          .from(variants)
-          .innerJoin(products, eq(products.id, variants.productId))
-          .where(
-            and(
-              eq(variants.marketplaceId, marketplace.id),
-              inArray(
-                variants.id,
-                items.map((i) => i.variantId),
-              ),
-            ),
-          );
+        const found = await tx.variant.findMany({
+          where: { marketplaceId: marketplace.id, id: { in: items.map((i) => i.variantId) } },
+          include: { product: true },
+        });
         const lines = items.map((item) => {
-          const match = found.find((f) => f.variant.id === item.variantId);
-          if (!match) throw new HttpError(400, "One of the items isn't sold in this marketplace.");
-          return { ...match, ...item, priceCents: item.priceCents ?? match.variant.priceCents };
+          const variant = found.find((v) => v.id === item.variantId);
+          if (!variant) throw new HttpError(400, "One of the items isn't sold in this marketplace.");
+          return { variant, product: variant.product, ...item, priceCents: item.priceCents ?? variant.priceCents };
         });
         return placeOrder(tx, marketplace, fields, lines);
       });
@@ -129,30 +93,37 @@ export const orderRoutes =
 
     /** One order. Each item comes with its product and variant as they are now, or null once deleted. */
     app.get("/orders/:id", { config: { access: "orders.view" }, schema: { params: idParams } }, async (req) => {
-      const [order] = await withMarketplace().where(eq(orders.id, req.params.id));
+      const order = await db.order.findUnique({
+        where: { id: req.params.id },
+        include: {
+          marketplace,
+          items: { include: { variant: { include: { product: true } } }, orderBy: { position: "asc" } },
+        },
+      });
       if (!order) throw notFound("Order");
-      const items = await db
-        .select({ ...getTableColumns(orderItems), variant: variants, product: products })
-        .from(orderItems)
-        .leftJoin(variants, eq(variants.id, orderItems.variantId))
-        .leftJoin(products, eq(products.id, variants.productId))
-        .where(eq(orderItems.orderId, order.id))
-        .orderBy(asc(orderItems.position));
-      return { ...order, items };
+      return {
+        ...order,
+        items: order.items.map(({ variant: found, ...item }) => {
+          if (!found) return { ...item, variant: null, product: null };
+          const { product, ...variant } = found;
+          return { ...item, variant, product };
+        }),
+      };
     });
 
     app.patch("/orders/:id", { config: { access: "orders.manage" }, schema: { params: idParams, body: orderUpdate } }, async (req) => {
-      const [row] = await db.update(orders).set(req.body).where(eq(orders.id, req.params.id)).returning();
+      const [row] = await db.order.updateManyAndReturn({ where: { id: req.params.id }, data: req.body });
       if (!row) throw notFound("Order");
       return row;
     });
 
     /** Moves an order along. Cancelling puts its items back into stock; a return does when `restock` is true. */
     app.post("/orders/:id/status", { config: { access: "orders.manage" }, schema: { params: idParams, body: orderStatusChange } }, (req) =>
-      db.transaction(async (tx) => {
+      db.$transaction(async (tx) => {
         const { status, trackingNumber, restock } = req.body;
         // Locked so that cancelling twice at once can't put the items back twice.
-        const [order] = await tx.select().from(orders).where(eq(orders.id, req.params.id)).for("update");
+        await lockRow(tx, "orders", req.params.id);
+        const order = await tx.order.findUnique({ where: { id: req.params.id } });
         if (!order) throw notFound("Order");
         if (!nextStatuses[order.status].includes(status)) {
           throw conflict(`This order is ${order.status}, so it can't be changed to ${status}.`);
@@ -160,12 +131,7 @@ export const orderRoutes =
         if (status === "cancelled" || (status === "returned" && restock)) {
           await putBack(tx, order, status);
         }
-        const [row] = await tx
-          .update(orders)
-          .set({ status, trackingNumber })
-          .where(eq(orders.id, order.id))
-          .returning();
-        return row;
+        return tx.order.update({ where: { id: order.id }, data: { status, trackingNumber } });
       }),
     );
   };

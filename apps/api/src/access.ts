@@ -1,9 +1,8 @@
-import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { signedIn } from "./auth.ts";
-import type { Db, Tx } from "./db/index.ts";
-import { campaigns, invites, marketplaces, members, orders, products, roles, transfers, variants, workspaces } from "./db/schema.ts";
+import { sql, type Db, type Sql, type Tx } from "./db/index.ts";
 import { HttpError, notFound } from "./errors.ts";
+import { Prisma, type Role, type Workspace } from "./generated/prisma/client.ts";
 import { allowedBy, type Permission } from "./permissions.ts";
 
 /**
@@ -15,8 +14,7 @@ import { allowedBy, type Permission } from "./permissions.ts";
  */
 export type Access = "public" | "account" | "member" | Permission | Permission[];
 
-type Workspace = typeof workspaces.$inferSelect;
-type Membership = { workspace: Workspace; role: typeof roles.$inferSelect };
+type Membership = { workspace: Workspace; role: Role };
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -32,19 +30,17 @@ declare module "fastify" {
   }
 }
 
-/** Where to look up the workspace of the thing each kind of address is about. */
-const owners: Record<string, { name: string; find: (id: string) => SQL }> = {
-  marketplaces: { name: "Marketplace", find: (id) => sql`select workspace_id from ${marketplaces} where id = ${id}` },
-  products: { name: "Product", find: (id) => throughMarketplace(products, id) },
-  variants: { name: "Variant", find: (id) => throughMarketplace(variants, id) },
-  orders: { name: "Order", find: (id) => throughMarketplace(orders, id) },
-  campaigns: { name: "Campaign", find: (id) => throughMarketplace(campaigns, id) },
-  transfers: { name: "Transfer", find: (id) => sql`select workspace_id from ${transfers} where id = ${id}` },
-  roles: { name: "Role", find: (id) => sql`select workspace_id from ${roles} where id = ${id}` },
-  invites: { name: "Invite", find: (id) => sql`select workspace_id from ${invites} where id = ${id}` },
+/** How to tell whether the thing each kind of address is about belongs to a workspace. */
+const owners: Record<string, { name: string; count: (db: Db, id: string, workspaceId: string) => Promise<number> }> = {
+  marketplaces: { name: "Marketplace", count: (db, id, workspaceId) => db.marketplace.count({ where: { id, workspaceId } }) },
+  products: { name: "Product", count: (db, id, workspaceId) => db.product.count({ where: { id, marketplace: { workspaceId } } }) },
+  variants: { name: "Variant", count: (db, id, workspaceId) => db.variant.count({ where: { id, marketplace: { workspaceId } } }) },
+  orders: { name: "Order", count: (db, id, workspaceId) => db.order.count({ where: { id, marketplace: { workspaceId } } }) },
+  campaigns: { name: "Campaign", count: (db, id, workspaceId) => db.campaign.count({ where: { id, marketplace: { workspaceId } } }) },
+  transfers: { name: "Transfer", count: (db, id, workspaceId) => db.transfer.count({ where: { id, workspaceId } }) },
+  roles: { name: "Role", count: (db, id, workspaceId) => db.role.count({ where: { id, workspaceId } }) },
+  invites: { name: "Invite", count: (db, id, workspaceId) => db.invite.count({ where: { id, workspaceId } }) },
 };
-const throughMarketplace = (table: typeof products | typeof variants | typeof orders | typeof campaigns, id: string) =>
-  sql`select k.workspace_id from ${table} t join ${marketplaces} k on k.id = t.marketplace_id where t.id = ${id}`;
 
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** "products" for /products/:id and everything under it. */
@@ -83,8 +79,7 @@ export function guardRoutes(app: FastifyInstance, db: Db) {
     const { id } = req.params as { id?: string };
     // An id that isn't one is turned down when the route checks its input.
     if (owner && id && uuid.test(id)) {
-      const { rows } = await db.execute<{ workspace_id: string }>(owner.find(id));
-      if (rows[0]?.workspace_id !== req.membership.workspace.id) throw notFound(owner.name);
+      if (!(await owner.count(db, id, req.membership.workspace.id))) throw notFound(owner.name);
     }
   });
   // Costs come along with variants in many places, so they are taken out in one.
@@ -100,16 +95,13 @@ function withoutCosts(value: unknown): unknown {
 }
 
 /** The membership in the workspace given, or else in the one joined first. */
-export async function findMembership(db: Db | Tx, userId: string, workspaceId: string | null) {
-  const [row] = await db
-    .select({ workspace: workspaces, role: roles })
-    .from(members)
-    .innerJoin(workspaces, eq(workspaces.id, members.workspaceId))
-    .innerJoin(roles, eq(roles.id, members.roleId))
-    .where(eq(members.userId, userId))
-    .orderBy(sql`${members.workspaceId} is not distinct from ${workspaceId} desc`, asc(members.createdAt))
-    .limit(1);
-  return row ?? null;
+export async function findMembership(db: Tx, userId: string, workspaceId: string | null) {
+  const own = await db.member.findMany({
+    where: { userId },
+    select: { workspace: true, role: true },
+    orderBy: { createdAt: "asc" },
+  });
+  return own.find((m) => m.workspace.id === workspaceId) ?? own[0] ?? null;
 }
 
 export const can = (req: FastifyRequest, permission: Permission) =>
@@ -128,25 +120,23 @@ export const scopeOf = (req: FastifyRequest, marketplaceIds?: string[]): Scope =
   marketplaceIds,
 });
 
-/** True when a column holding a marketplace's id is in the scope. Every list and report needs it. */
-export const inScope = (column: unknown, { workspaceId, marketplaceIds }: Scope) => sql`${column} in (
-  select scoped.id from ${marketplaces} scoped
+/** The marketplaces in the scope. Every list and report needs it, or `inScope`. */
+export const ofScope = ({ workspaceId, marketplaceIds }: Scope) => ({
+  workspaceId,
+  ...(marketplaceIds?.length && { id: { in: marketplaceIds } }),
+});
+
+/** The same in SQL: true when a column holding a marketplace's id is in the scope. */
+export const inScope = (column: Sql, { workspaceId, marketplaceIds }: Scope) => sql`${column} in (
+  select scoped.id from marketplaces scoped
   where scoped.workspace_id = ${workspaceId} ${
-    marketplaceIds?.length
-      ? sql`and scoped.id in (${sql.join(
-          marketplaceIds.map((id) => sql`${id}`),
-          sql`, `,
-        )})`
-      : sql``
+    marketplaceIds?.length ? sql`and scoped.id in (${Prisma.join(marketplaceIds)})` : Prisma.empty
   }
 )`;
 
 /** A role of this workspace, by id. */
-export async function findRole(db: Db | Tx, workspaceId: string, roleId: string) {
-  const [role] = await db
-    .select()
-    .from(roles)
-    .where(and(eq(roles.id, roleId), eq(roles.workspaceId, workspaceId)));
+export async function findRole(db: Tx, workspaceId: string, roleId: string) {
+  const role = await db.role.findUnique({ where: { id: roleId, workspaceId } });
   if (!role) throw notFound("Role");
   return role;
 }

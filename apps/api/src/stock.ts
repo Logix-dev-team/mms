@@ -1,14 +1,11 @@
-import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Db, Tx } from "./db/index.ts";
-import { marketplaces, products, stockMovements, variants, workspaces } from "./db/schema.ts";
 import { conflict, HttpError, notFound } from "./errors.ts";
+import type { Product, StockMovement } from "./generated/prisma/client.ts";
 import type { stockAdjustment, VariantCreate } from "./schemas.ts";
 
-type Product = Pick<typeof products.$inferSelect, "id" | "marketplaceId" | "optionNames">;
-
 /** Adds variants to a product and records their opening stock. */
-export async function insertVariants(tx: Tx, product: Product, input: VariantCreate[]) {
+export async function insertVariants(tx: Tx, product: Pick<Product, "id" | "marketplaceId" | "optionNames">, input: VariantCreate[]) {
   for (const { sku, options = {} } of input) {
     const matches =
       Object.keys(options).length === product.optionNames.length &&
@@ -22,36 +19,34 @@ export async function insertVariants(tx: Tx, product: Product, input: VariantCre
       );
     }
   }
-  const [marketplace] = await tx
-    .select({ currency: marketplaces.currency, lowStockAt: workspaces.lowStockAt })
-    .from(marketplaces)
-    .innerJoin(workspaces, eq(workspaces.id, marketplaces.workspaceId))
-    .where(eq(marketplaces.id, product.marketplaceId));
+  const marketplace = await tx.marketplace.findUnique({
+    where: { id: product.marketplaceId },
+    select: { currency: true, workspace: { select: { lowStockAt: true } } },
+  });
   if (!marketplace) throw notFound("Marketplace");
-  const rows = await tx
-    .insert(variants)
-    .values(
-      input.map((v) => ({
-        ...v,
-        lowStockAt: v.lowStockAt ?? marketplace.lowStockAt,
-        currency: v.currency ?? marketplace.currency,
-        productId: product.id,
-        marketplaceId: product.marketplaceId,
-      })),
-    )
-    .returning();
+  const rows = await tx.variant.createManyAndReturn({
+    data: input.map((v) => ({
+      ...v,
+      lowStockAt: v.lowStockAt ?? marketplace.workspace.lowStockAt,
+      currency: v.currency ?? marketplace.currency,
+      productId: product.id,
+      marketplaceId: product.marketplaceId,
+    })),
+  });
   const opening = rows.filter((v) => v.stock > 0);
   if (opening.length) {
-    await tx
-      .insert(stockMovements)
-      .values(
-        opening.map((v) => ({ variantId: v.id, delta: v.stock, stockAfter: v.stock, reason: "initial" as const })),
-      );
+    await tx.stockMovement.createMany({
+      data: opening.map((v) => ({ variantId: v.id, delta: v.stock, stockAfter: v.stock, reason: "initial" })),
+    });
   }
   return rows;
 }
 
-type StockChange = Pick<typeof stockMovements.$inferInsert, "delta" | "reason" | "note" | "orderId"> & {
+type StockChange = Pick<StockMovement, "delta" | "reason"> & {
+  note?: string;
+  orderId?: string;
+  /** For several changes that count as one moment. */
+  createdAt?: Date;
   /** What one unit sold for, when that isn't the variant's current price. */
   priceCents?: number;
 };
@@ -60,36 +55,31 @@ type StockChange = Pick<typeof stockMovements.$inferInsert, "delta" | "reason" |
 export async function changeStock(tx: Tx, variantId: string, { priceCents, ...change }: StockChange) {
   const { delta, reason } = change;
   // The check is part of the UPDATE so that simultaneous sales can't take stock below zero.
-  const [variant] = await tx
-    .update(variants)
-    .set({ stock: sql`${variants.stock} + ${delta}` })
-    .where(and(eq(variants.id, variantId), sql`${variants.stock} + ${delta} >= 0`))
-    .returning();
+  const [variant] = await tx.variant.updateManyAndReturn({
+    where: { id: variantId, stock: { gte: -delta } },
+    data: { stock: { increment: delta } },
+  });
   if (!variant) {
-    const [current] = await tx
-      .select({ stock: variants.stock, sku: variants.sku })
-      .from(variants)
-      .where(eq(variants.id, variantId));
+    const current = await tx.variant.findUnique({ where: { id: variantId }, select: { stock: true, sku: true } });
     if (!current) throw notFound("Variant");
     throw conflict(`Only ${current.stock} of ${current.sku} in stock, so ${-delta} can't be removed.`);
   }
-  const [movement] = await tx
-    .insert(stockMovements)
-    .values({
+  const movement = await tx.stockMovement.create({
+    data: {
       ...change,
       variantId,
       stockAfter: variant.stock,
-      ...(reason === "sold" && { 
+      ...(reason === "sold" && {
         priceCents: priceCents ?? variant.priceCents,
         costCents: variant.costCents,
         currency: variant.currency,
       }),
-    })
-    .returning();
-  return { variant, movement: movement! };
+    },
+  });
+  return { variant, movement };
 }
 
 /** Changes a variant's stock and records why, as one step. */
 export function adjustStock(db: Db, variantId: string, change: z.infer<typeof stockAdjustment>) {
-  return db.transaction((tx) => changeStock(tx, variantId, change));
+  return db.$transaction((tx) => changeStock(tx, variantId, change));
 }

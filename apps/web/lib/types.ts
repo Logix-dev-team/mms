@@ -6,7 +6,7 @@ export type Money = { currency: Currency; cents: number };
 export type Status = "draft" | "active" | "archived";
 export type Reason = "initial" | "received" | "sold" | "returned" | "damaged" | "correction" | "cancelled" | "transferred";
 
-export type Channel = "amazon" | "noon" | "shopify" | "website" | "warehouse" | "other";
+export type Channel = "amazon" | "noon" | "shopify" | "wordpress" | "website" | "warehouse" | "other";
 
 export type Marketplace = {
   id: string;
@@ -23,11 +23,25 @@ export type Marketplace = {
   outCount: number;
 };
 
-/** How an Amazon marketplace gets its orders. */
+/** How a connected marketplace gets its orders. */
 export type Connection = {
   connection: { store: string; importFrom: string; checkedAt: string | null; error: string } | null;
   /** Orders that couldn't be added, and why. */
   problems: { reference: string; message: string }[];
+};
+
+/** One page of a store's products brought in. The first three count SKUs. */
+export type ImportedPage = {
+  added: number;
+  updated: number;
+  kept: number;
+  /** SKUs whose stock the store doesn't count. */
+  uncounted: string[];
+  skipped: { name: string; message: string }[];
+  /** Products this page was about, and what to ask for the next one. */
+  read: number;
+  next?: string;
+  total?: number;
 };
 
 export type Variant = {

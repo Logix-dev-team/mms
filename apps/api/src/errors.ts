@@ -1,3 +1,5 @@
+import { Prisma } from "./generated/prisma/client.ts";
+
 export class HttpError extends Error {
   constructor(
     readonly statusCode: number,
@@ -29,9 +31,18 @@ const constraintMessages: Record<string, string> = {
 
 /** Turns a database constraint failure into a 409 the user can act on. */
 export function fromDatabaseError(error: unknown): HttpError | undefined {
-  for (let e = error; e instanceof Error; e = e.cause) {
-    const { code, constraint } = e as Error & { code?: string; constraint?: string };
-    if (constraint && constraintMessages[constraint]) return conflict(constraintMessages[constraint]);
-    if (code === "22003") return conflict("That would exceed the largest stock level supported.");
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return;
+  const { cause } = (error.meta?.driverAdapterError ?? {}) as {
+    cause?: { originalCode?: string; constraint?: { index?: string } };
+  };
+  const message = constraintMessages[cause?.constraint?.index ?? ""];
+  if (message) return conflict(message);
+  if (cause?.originalCode === "22003") return conflict("That would exceed the largest stock level supported.");
+}
+
+/** Something a connected store said no to, in words for the person who connected it. */
+export class StoreError extends HttpError {
+  constructor(message: string) {
+    super(400, message);
   }
 }

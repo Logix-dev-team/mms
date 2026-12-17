@@ -35,8 +35,8 @@ function MarketplaceDialog({ marketplace, onClose }: { marketplace?: Marketplace
   const [name, setName] = useState(marketplace?.name ?? "");
 
   function choose(next: string) {
-    // Suggests the name, unless something else has been typed. "Other" and a website have no name to suggest.
-    const suggested = (c: string) => (c === "other" || c === "website" ? "" : channelName(c));
+    // Suggests the name, unless something else has been typed. "Other" and your own shops have no name to suggest.
+    const suggested = (c: string) => (c === "other" || c === "website" || c === "wordpress" ? "" : channelName(c));
     if (!name.trim() || name === suggested(channel)) setName(suggested(next));
     setChannel(next);
   }
