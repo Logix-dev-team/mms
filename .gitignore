@@ -1,8 +1,27 @@
+# Dependencies
 node_modules
+
+# Build output
 .next
 dist
-.env
-.env.local
+build
+coverage
 *.tsbuildinfo
-.DS_Store
+
+# Settings and secrets. The .env.example files are shared.
+.env
+.env.*
+!.env.example
+*.pem
+
+# Uploaded product photos
 apps/api/uploads
+
+# Logs
+*.log
+
+# Editors, tools and system files
+.claude
+.idea
+.vscode
+.DS_Store
