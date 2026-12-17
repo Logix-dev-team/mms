@@ -1,9 +1,10 @@
 import { and, asc, desc, eq, exists, getTableColumns, ilike, inArray, or, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import { inScope, scopeOf, workspaceOf } from "../access.ts";
+import { inScope, scopeOf } from "../access.ts";
 import type { Db } from "../db/index.ts";
-import { marketplaces, orderItems, orders, products, variants, workspaces } from "../db/schema.ts";
+import { marketplaces, orderItems, orders, products, variants } from "../db/schema.ts";
 import { conflict, HttpError, notFound } from "../errors.ts";
+import { placeOrder, putBack } from "../orders.ts";
 import { orderSummary } from "../reports.ts";
 import {
   idParams,
@@ -14,7 +15,6 @@ import {
   periodQuery,
   type OrderStatus,
 } from "../schemas.ts";
-import { changeStock } from "../stock.ts";
 
 /** Where an order can go from each status. Cancelled and returned are final, since they can put units back into stock. */
 const nextStatuses: Record<OrderStatus, OrderStatus[]> = {
@@ -25,10 +25,6 @@ const nextStatuses: Record<OrderStatus, OrderStatus[]> = {
   cancelled: [],
   returned: [],
 };
-
-/** Always the same order, so that two orders for the same variants can't wait on each other forever. */
-const byVariant = <T extends { variantId: string }>(items: T[]) =>
-  items.toSorted((a, b) => (a.variantId < b.variantId ? -1 : 1));
 
 export const orderRoutes =
   (db: Db): FastifyPluginAsyncZod =>
@@ -103,7 +99,7 @@ export const orderRoutes =
       const { items, ...fields } = req.body;
       const created = await db.transaction(async (tx) => {
         const [marketplace] = await tx
-          .select({ id: marketplaces.id })
+          .select({ id: marketplaces.id, workspaceId: marketplaces.workspaceId })
           .from(marketplaces)
           .where(eq(marketplaces.id, req.params.id));
         if (!marketplace) throw notFound("Marketplace");
@@ -126,45 +122,7 @@ export const orderRoutes =
           if (!match) throw new HttpError(400, "One of the items isn't sold in this marketplace.");
           return { ...match, ...item, priceCents: item.priceCents ?? match.variant.priceCents };
         });
-        const currency = lines[0]!.variant.currency;
-        if (lines.some((l) => l.variant.currency !== currency)) {
-          throw new HttpError(400, "Every item in an order must be priced in the same currency.");
-        }
-
-        // Also makes orders placed at once take turns, so that none share a number.
-        const [counter] = await tx
-          .update(workspaces)
-          .set({ nextOrderNumber: sql`${workspaces.nextOrderNumber} + 1` })
-          .where(eq(workspaces.id, workspaceOf(req).id))
-          .returning({ next: workspaces.nextOrderNumber });
-        const [order] = await tx
-          .insert(orders)
-          .values({ ...fields, number: counter!.next - 1, marketplaceId: marketplace.id, currency })
-          .returning();
-        const saved = await tx
-          .insert(orderItems)
-          .values(
-            lines.map(({ product, variant, quantity, priceCents }) => ({
-              orderId: order!.id,
-              variantId: variant.id,
-              productName: product.name,
-              sku: variant.sku,
-              variantName: product.optionNames.map((name) => variant.options[name]).join(" / "),
-              quantity,
-              priceCents,
-            })),
-          )
-          .returning();
-        for (const { variantId, quantity, priceCents } of byVariant(lines)) {
-          await changeStock(tx, variantId, {
-            delta: -quantity,
-            reason: "sold",
-            note: `Order #${order!.number}`,
-            orderId: order!.id,
-            priceCents,
-          });
-        }
-        return { ...order!, items: saved };
+        return placeOrder(tx, marketplace, fields, lines);
       });
       return reply.code(201).send(created);
     });
@@ -200,17 +158,7 @@ export const orderRoutes =
           throw conflict(`This order is ${order.status}, so it can't be changed to ${status}.`);
         }
         if (status === "cancelled" || (status === "returned" && restock)) {
-          const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-          // A deleted variant has no stock to go back to.
-          const kept = items.flatMap(({ variantId, quantity }) => (variantId ? [{ variantId, quantity }] : []));
-          for (const { variantId, quantity } of byVariant(kept)) {
-            await changeStock(tx, variantId, {
-              delta: quantity,
-              reason: status,
-              note: `Order #${order.number}`,
-              orderId: order.id,
-            });
-          }
+          await putBack(tx, order, status);
         }
         const [row] = await tx
           .update(orders)

@@ -1,4 +1,4 @@
-export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "AUD", "CAD", "SGD"] as const;
+export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "AUD", "CAD", "SGD", "SAR", "EGP"] as const;
 export type Currency = (typeof currencies)[number];
 
 export type Money = { currency: Currency; cents: number };
@@ -21,6 +21,13 @@ export type Marketplace = {
   values: Money[];
   lowCount: number;
   outCount: number;
+};
+
+/** How an Amazon marketplace gets its orders. */
+export type Connection = {
+  connection: { store: string; importFrom: string; checkedAt: string | null; error: string } | null;
+  /** Orders that couldn't be added, and why. */
+  problems: { reference: string; message: string }[];
 };
 
 export type Variant = {

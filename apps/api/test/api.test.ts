@@ -1,9 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import sandbox from "./amazon-sandbox.json" with { type: "json" };
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { buildApp } from "../src/app.ts";
+import { createAmazon } from "../src/amazon/client.ts";
+import { syncDue } from "../src/amazon/sync.ts";
+import { createVault, keyFrom } from "../src/secrets.ts";
 import { createDb, runMigrations } from "../src/db/index.ts";
 import { timeZone } from "../src/time-zone.ts";
 
@@ -11,7 +15,50 @@ import { timeZone } from "../src/time-zone.ts";
 const server = process.env.TEST_DATABASE_SERVER ?? "postgres://logix:logix@127.0.0.1:5462";
 const db = createDb(`${server}/logix_test`);
 const uploads = await mkdtemp(join(tmpdir(), "logix-uploads-"));
-const app = buildApp(db, uploads);
+
+/** Stands in for Amazon. `refuse` is what its sign-in or orders say no with. */
+const amazon = { orders: [] as any[], pageSize: 100, refuse: "", login: {} as object, calls: [] as URL[], auth: [] as (string | null)[] };
+const services = {
+  vault: createVault("ab".repeat(32)),
+  amazon: createAmazon(
+    async (input, init) => {
+      const url = new URL(String(input));
+      const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
+      if (url.hostname === "api.amazon.com") {
+        amazon.login = Object.fromEntries(new URLSearchParams(String(init?.body)));
+        return amazon.refuse === "invalid_grant" ? json({ error: "invalid_grant" }, 400) : json({ access_token: "access" });
+      }
+      amazon.calls.push(url);
+      amazon.auth.push(new Headers(init?.headers).get("x-amz-access-token"));
+      if (url.hostname.startsWith("sandbox.")) {
+        // Like the real one, it only knows the exact questions in Amazon's definition of the API, and only in their region.
+        const id = url.pathname.split("/orders/2026-01-01/orders/")[1];
+        const asked = { ...(id && { orderId: id }), ...Object.fromEntries(url.searchParams) };
+        const sorted = (o: object) => JSON.stringify(Object.entries(o).sort());
+        const known = sandbox.find(({ request }) =>
+          sorted(Object.fromEntries(Object.entries(request.parameters).map(([k, v]) => [k, String(v.value)]))) === sorted(asked),
+        );
+        const regions: Record<string, string> = { A1F83G8C2ARO7P: "eu", A2Q3Y263D00KWC: "na", A1VC38T7YXB528: "fe" };
+        const store = url.searchParams.get("marketplaceIds");
+        if (store && !url.hostname.includes(`-${regions[store]}.`)) {
+          return json({ errors: [{ message: "Access to requested resource is denied.", details: "The marketplaces you provided are not valid for region." }] }, 403);
+        }
+        if (!known || amazon.refuse === "400" || (id && amazon.refuse === "number")) return json({ errors: [{ message: "Invalid Input" }] }, 400);
+        return json(known.response);
+      }
+      if (amazon.refuse) return json({ errors: [] }, Number(amazon.refuse));
+      const id = url.pathname.split("/orders/2026-01-01/orders/")[1];
+      if (id) return json({ order: amazon.orders.find((o) => o.orderId === id) });
+      const from = Number(url.searchParams.get("paginationToken") ?? 0);
+      const next = from + amazon.pageSize;
+      return json({
+        orders: amazon.orders.slice(from, next),
+        ...(next < amazon.orders.length && { pagination: { nextToken: String(next) } }),
+      });
+    },
+  ),
+};
+const app = buildApp(db, uploads, services);
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 await app.ready();
@@ -1100,4 +1147,186 @@ test("sign-up can be closed", async () => {
   } finally {
     delete process.env.ALLOW_SIGNUP;
   }
+});
+
+const amazonOrder = (orderId: string, status: string, items: [string, number, number?][], more = {}) => ({
+  orderId,
+  createdTime: new Date(Date.now() + 1000).toISOString(),
+  lastUpdatedTime: new Date().toISOString(),
+  salesChannel: { channelName: "AMAZON" },
+  recipient: { deliveryAddress: { name: "Someone Private", city: "Dubai", countryCode: "AE", phone: "050" } },
+  fulfillment: { fulfillmentStatus: status },
+  orderItems: items.map(([sellerSku, quantityOrdered, price]) => ({
+    orderItemId: "1",
+    quantityOrdered,
+    product: { sellerSku, title: "Shirt", ...(price && { price: { unitPrice: { amount: String(price), currencyCode: "USD" } } }) },
+  })),
+  ...more,
+});
+const keys = { store: "A2VIGQ35RCS4UG", clientId: "client-1", clientSecret: "client-secret-1", refreshToken: "Atzr|a-long-refresh-token" };
+async function connected() {
+  Object.assign(amazon, { orders: [], pageSize: 100, refuse: "", calls: [], auth: [] });
+  const id = (await call("POST", "/marketplaces", { name: "Amazon UAE", channel: "amazon", currency: "USD" })).body.id as string;
+  await call("POST", `/marketplaces/${id}/products`, shirt);
+  const res = await call("PUT", `/marketplaces/${id}/connection`, keys);
+  expect(res.status).toBe(200);
+  const sync = async () => (await call("POST", `/marketplaces/${id}/connection/sync`)).body;
+  const stock = async () =>
+    Object.fromEntries((await db.execute(`select sku, stock from variants where marketplace_id = '${id}'`)).rows.map((r) => [r.sku, r.stock]));
+  const list = async () => (await call("GET", `/orders?marketplace=${id}`)).body.items;
+  return { id, sync, stock, list };
+}
+
+test("Amazon orders come in once, take stock and move along", async () => {
+  const { sync, stock, list } = await connected();
+  amazon.orders = [amazonOrder("111-1", "UNSHIPPED", [["sh-s", 2, 25.5], ["SH-M", 1, 10]]), amazonOrder("111-2", "PENDING", [["SH-S", 1]])];
+  expect((await sync()).problems).toEqual([]);
+  await sync();
+  expect(await list()).toMatchObject([
+    { reference: "111-1", status: "new", country: "AE", city: "Dubai", customerName: "", items: [{ sku: "SH-S", quantity: 2, priceCents: 2550 }, { sku: "SH-M" }] },
+  ]);
+  expect(await stock()).toMatchObject({ "SH-S": 8, "SH-M": 2 });
+
+  amazon.orders = [amazonOrder("111-1", "SHIPPED", [["SH-S", 2, 25.5]], { packages: [{ packageReferenceId: "1", trackingNumber: "T1", packageStatus: { status: "IN_TRANSIT" } }] }), amazonOrder("111-2", "UNSHIPPED", [["SH-S", 1, 20]])];
+  await sync();
+  expect((await list()).map((o: any) => [o.reference, o.status, o.trackingNumber]).sort()).toEqual([["111-1", "shipped", "T1"], ["111-2", "new", ""]]);
+  amazon.orders = [amazonOrder("111-2", "CANCELLED", [["SH-S", 0]]), amazonOrder("111-3", "CANCELLED", [["SH-S", 1, 5]])];
+  await sync();
+  await sync();
+  expect(await stock()).toMatchObject({ "SH-S": 8, "SH-M": 2 });
+  expect(await list()).toHaveLength(2);
+  const search = amazon.calls.at(-1)!;
+  expect(search.origin).toBe("https://sellingpartnerapi-eu.amazon.com");
+  expect(search.searchParams.get("marketplaceIds")).toBe("A2VIGQ35RCS4UG");
+  expect(amazon.auth.at(-1)).toBe("access");
+});
+
+test("Amazon orders from before connecting are left out, and pages are followed", async () => {
+  const { sync, stock, list } = await connected();
+  amazon.pageSize = 1;
+  amazon.orders = [
+    amazonOrder("old", "SHIPPED", [["SH-S", 5, 5]], { createdTime: "2026-01-01T00:00:00Z" }),
+    amazonOrder("a", "UNSHIPPED", [["SH-S", 1, 5]]),
+    { orderId: "odd" },
+    amazonOrder("negative", "UNSHIPPED", [["SH-S", 1, -5]]),
+    amazonOrder("b", "UNSHIPPED", [["SH-S", 1, 5]]),
+  ];
+  expect((await sync()).problems.map((p: any) => p.reference).sort()).toEqual(["negative", "odd"]);
+  expect((await list()).map((o: any) => o.reference).sort()).toEqual(["a", "b"]);
+  expect((await stock())["SH-S"]).toBe(8);
+});
+
+test("an Amazon order that doesn't fit is explained and tried again", async () => {
+  const { id, sync, stock, list } = await connected();
+  const orders = [amazonOrder("x", "UNSHIPPED", [["SH-S", 1, 5], ["NEW", 1, 5]]), amazonOrder("y", "UNSHIPPED", [["SH-M", 4, 5]]), amazonOrder("z", "UNSHIPPED", [["SH-M", 1]])];
+  amazon.orders = orders;
+  const { problems } = await sync();
+  expect(problems.map((p: any) => p.reference).sort()).toEqual(["x", "y", "z"]);
+  expect(problems.find((p: any) => p.reference === "x").message).toContain("SKU NEW");
+  expect(problems.find((p: any) => p.reference === "y").message).toContain("Only 3 of SH-M");
+  // Nothing of a refused order is kept.
+  expect(await stock()).toMatchObject({ "SH-S": 10, "SH-M": 3 });
+
+  await call("POST", `/marketplaces/${id}/products`, { name: "New", variants: [{ sku: "new", priceCents: 500, stock: 5 }] });
+  // Amazon's search no longer lists them, so each is asked for by its number.
+  const real = services.amazon.signIn;
+  services.amazon.signIn = async (...args) => ({ ...(await real(...args)), ordersSince: async () => ({ orders: [] }) });
+  try {
+    expect((await sync()).problems.map((p: any) => p.reference).sort()).toEqual(["y", "z"]);
+  } finally {
+    services.amazon.signIn = real;
+  }
+  expect(await list()).toMatchObject([{ reference: "x" }]);
+  expect(await stock()).toMatchObject({ "SH-S": 9, new: 4 });
+});
+
+test("connecting to Amazon checks the token, hides it and can be undone", async () => {
+  const { id, sync } = await connected();
+  const path = `/marketplaces/${id}/connection`;
+  const { body } = await call("GET", path);
+  expect(body).toMatchObject({ connection: { store: "A2VIGQ35RCS4UG", error: "" } });
+  expect(JSON.stringify(body)).not.toContain("secret");
+  const { rows } = await db.execute("select secret from connections");
+  expect(String(rows[0]!.secret)).not.toContain("client");
+  expect(amazon.login).toMatchObject({ client_id: "client-1", client_secret: "client-secret-1", refresh_token: keys.refreshToken });
+
+  const again = { ...keys, refreshToken: "Atzr|another-refresh-token" };
+  amazon.refuse = "invalid_grant";
+  expect((await call("PUT", path, again)).body.message).toContain("doesn't accept this refresh token");
+  expect((await sync()).connection.error).toContain("doesn't accept this refresh token");
+  amazon.refuse = "403";
+  expect((await call("PUT", path, again)).body.message).toContain("Inventory and Order Tracking");
+  amazon.refuse = "";
+  const before = (await call("GET", path)).body.connection.importFrom;
+  const renewed = (await call("PUT", path, again)).body.connection;
+  expect(renewed).toMatchObject({ importFrom: before, error: "" });
+
+  expect((await call("PATCH", `/marketplaces/${id}`, { channel: "noon" })).status).toBe(409);
+  expect((await call("DELETE", path)).status).toBe(204);
+  expect((await call("GET", path)).body.connection).toBeNull();
+  expect((await call("POST", `${path}/sync`)).status).toBe(404);
+  expect((await call("PUT", `/marketplaces/${await marketplace("Shop")}/connection`, again)).status).toBe(409);
+});
+
+test("Amazon is only checked when it is due", async () => {
+  await connected();
+  amazon.calls = [];
+  await syncDue(db, services);
+  await syncDue(db, services);
+  expect(amazon.calls).toHaveLength(1);
+  await db.execute("update connections set checked_at = now() - interval '11 minutes'");
+  await syncDue(db, services);
+  expect(amazon.calls).toHaveLength(2);
+});
+
+test("connecting a new Amazon store adds its marketplace, but only when Amazon agrees", async () => {
+  Object.assign(amazon, { orders: [], pageSize: 100, refuse: "403" });
+  const before = (await call("GET", "/marketplaces")).body.length;
+  expect((await call("POST", "/integrations/amazon", keys)).status).toBe(400);
+  expect((await call("GET", "/marketplaces")).body).toHaveLength(before);
+  amazon.refuse = "";
+  const { status, body } = await call("POST", "/integrations/amazon", { ...keys, store: "A17E79C6D8DWNP" });
+  expect(status).toBe(201);
+  expect((await call("GET", `/marketplaces/${body.id}`)).body).toMatchObject({ name: "Amazon Saudi Arabia", channel: "amazon", currency: "SAR" });
+  expect((await call("GET", `/marketplaces/${body.id}/connection`)).body.connection.store).toBe("A17E79C6D8DWNP");
+});
+
+test("the server makes its own key once", async () => {
+  const file = join(uploads, "secret.key");
+  const key = keyFrom(file);
+  expect(key).toMatch(/^[0-9a-f]{64}$/);
+  expect(keyFrom(file)).toBe(key);
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
+});
+
+test("sandbox keys are tried with Amazon's own examples, and nothing is kept", async () => {
+  const { id, stock } = await connected();
+  const path = "/integrations/amazon/sandbox";
+  const counts = async () =>
+    (await db.execute("select (select count(*) from orders) o, (select count(*) from marketplaces) m, (select count(*) from stock_movements) s, (select sum(next_order_number) from workspaces) n")).rows;
+  const before = [await counts(), await stock()];
+  const { status, body } = await call("POST", path, keys);
+  expect(status).toBe(200);
+  expect(body).toEqual({
+    orders: [
+      { reference: "202-7654321-1098765", status: "shipped", units: 1 },
+      { reference: "028-1234567-8901234", status: "shipped", units: 2 },
+    ],
+    // Two products of ten: three units sold, then one more order added and cancelled.
+    stock: [20, 17, 16, 17],
+    missed: "",
+  });
+  expect(amazon.calls.at(-1)!.origin).toBe("https://sandbox.sellingpartnerapi-eu.amazon.com");
+  const us = (await call("POST", path, { ...keys, store: "ATVPDKIKX0DER" })).body;
+  expect(us.orders.map((o: any) => o.reference)).toEqual(["171-2345678-9012345", "114-9876543-1234567"]);
+  const australia = (await call("POST", path, { ...keys, store: "A39IBJ37TRP1C6" })).body;
+  expect(australia.orders.map((o: any) => o.reference)).toEqual(["250-1234567-8901234"]);
+  amazon.refuse = "number";
+  expect((await call("POST", path, keys)).body).toMatchObject({ orders: [{ units: 1 }], missed: expect.stringContaining("Invalid Input") });
+  expect([await counts(), await stock()]).toEqual(before);
+  expect((await call("GET", `/marketplaces/${id}/connection`)).body.connection.error).toBe("");
+
+  amazon.refuse = "400";
+  expect((await call("POST", path, keys)).body.message).toContain("Invalid Input");
+  amazon.refuse = "";
 });

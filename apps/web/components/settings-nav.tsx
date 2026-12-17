@@ -2,18 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import type { Permission } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useCan } from "./me-provider";
 
-const pages = [
+const all: { href: string; label: string; needs?: Permission }[] = [
   { href: "/portal/settings", label: "General" },
-  { href: "/portal/settings/members", label: "Members" },
-  { href: "/portal/settings/roles", label: "Roles & permissions" },
+  { href: "/portal/settings/integrations", label: "Integrations", needs: "marketplaces.manage" },
+  { href: "/portal/settings/members", label: "Members", needs: "members.manage" },
+  { href: "/portal/settings/roles", label: "Roles & permissions", needs: "members.manage" },
 ];
 
 export function SettingsNav() {
   const pathname = usePathname();
-  if (!useCan()("members.manage")) return null;
+  const can = useCan();
+  const pages = all.filter((p) => !p.needs || can(p.needs));
+  if (pages.length < 2) return null;
   return (
     <nav aria-label="Settings" className="mb-6 flex overflow-x-auto overflow-y-hidden border-b sm:gap-1">
       {pages.map(({ href, label }) => (

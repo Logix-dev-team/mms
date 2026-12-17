@@ -65,6 +65,43 @@ export const marketplaces = pgTable(
   (t) => [uniqueIndex("marketplaces_name_unique").on(t.workspaceId, sql`lower(${t.name})`)],
 );
 
+/** A marketplace's link to the seller's account there. Orders come in through it. */
+export const connections = pgTable("connections", {
+  marketplaceId: uuid("marketplace_id")
+    .primaryKey()
+    .references(() => marketplaces.id, { onDelete: "cascade" }),
+  /** Amazon's id of the store, such as Amazon.ae. */
+  store: text().notNull(),
+  /** The seller's keys, locked by secrets.ts. */
+  secret: text().notNull(),
+  /** Orders placed before this are left out, as the stock counted here already reflects them. */
+  importFrom: timestamp("import_from", { withTimezone: true }).notNull(),
+  /** Every change up to here has been brought in. */
+  syncedUntil: timestamp("synced_until", { withTimezone: true }).notNull(),
+  /** Set while it is being checked. */
+  syncingSince: timestamp("syncing_since", { withTimezone: true }),
+  checkedAt: timestamp("checked_at", { withTimezone: true }),
+  /** What went wrong the last time. Empty when nothing did. */
+  error: text().notNull().default(""),
+  createdAt,
+});
+
+/** Orders that couldn't be brought in, and why. Each is tried again until it can. */
+export const importProblems = pgTable(
+  "import_problems",
+  {
+    marketplaceId: uuid("marketplace_id")
+      .notNull()
+      .references(() => marketplaces.id, { onDelete: "cascade" }),
+    /** The marketplace's own order number. */
+    reference: text().notNull(),
+    message: text().notNull(),
+    triedAt: timestamp("tried_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt,
+  },
+  (t) => [primaryKey({ columns: [t.marketplaceId, t.reference] })],
+);
+
 export const products = pgTable(
   "products",
   {

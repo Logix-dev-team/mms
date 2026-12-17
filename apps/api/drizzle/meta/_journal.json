@@ -106,6 +106,13 @@
       "when": 1797497420715,
       "tag": "0014_drop_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797514648218,
+      "tag": "0015_amazon_connections",
+      "breakpoints": true
     }
   ]
 }

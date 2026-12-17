@@ -2,8 +2,8 @@ import { and, count, desc, eq, ne, sql } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { can, workspaceOf } from "../access.ts";
 import type { Db } from "../db/index.ts";
-import { marketplaces, products, variants } from "../db/schema.ts";
-import { notFound } from "../errors.ts";
+import { connections, marketplaces, products, variants } from "../db/schema.ts";
+import { conflict, notFound } from "../errors.ts";
 import { idParams, marketplaceCreate, marketplaceUpdate } from "../schemas.ts";
 
 /** Marketplaces with their stock totals. Archived products don't count. */
@@ -66,6 +66,9 @@ export const marketplaceRoutes =
     });
 
     app.patch("/marketplaces/:id", { config: { access: "marketplaces.manage" }, schema: { params: idParams, body: marketplaceUpdate } }, async (req) => {
+      if (req.body.channel && req.body.channel !== "amazon" && (await db.$count(connections, eq(connections.marketplaceId, req.params.id)))) {
+        throw conflict("This marketplace is connected to Amazon. Disconnect it first.");
+      }
       const [row] = await db.update(marketplaces).set(req.body).where(eq(marketplaces.id, req.params.id)).returning();
       if (!row) throw notFound("Marketplace");
       return row;

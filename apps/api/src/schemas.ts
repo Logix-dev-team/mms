@@ -2,7 +2,7 @@ import { z } from "zod";
 import { complete, permissions } from "./permissions.ts";
 
 /** Currencies with two decimal places, since money is stored in hundredths. */
-export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "AUD", "CAD", "SGD"] as const;
+export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "AUD", "CAD", "SGD", "SAR", "EGP"] as const;
 export const statuses = ["draft", "active", "archived"] as const;
 export const adjustmentReasons = ["received", "sold", "returned", "damaged", "correction"] as const;
 

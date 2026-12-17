@@ -4,6 +4,8 @@ import { guardRoutes } from "./access.ts";
 import type { Db } from "./db/index.ts";
 import { fromDatabaseError, HttpError } from "./errors.ts";
 import { advertisingRoutes } from "./routes/advertising.ts";
+import type { Services } from "./amazon/sync.ts";
+import { connectionRoutes } from "./routes/connections.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { dashboardRoutes } from "./routes/dashboard.ts";
 import { growthRoutes } from "./routes/growth.ts";
@@ -18,7 +20,7 @@ import { workspaceRoutes } from "./routes/workspaces.ts";
 import { uploadRoutes } from "./uploads.ts";
 
 /** Every error response has the shape `{ message, issues? }`. */
-export function buildApp(db: Db, uploadDirectory: string, options: FastifyServerOptions = {}) {
+export function buildApp(db: Db, uploadDirectory: string, services: Services, options: FastifyServerOptions = {}) {
   const app = Fastify(options);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -47,6 +49,7 @@ export function buildApp(db: Db, uploadDirectory: string, options: FastifyServer
   });
   app.register(authRoutes(db));
   app.register(marketplaceRoutes(db));
+  app.register(connectionRoutes(db, services));
   app.register(productRoutes(db));
   app.register(inventoryRoutes(db));
   app.register(orderRoutes(db));
