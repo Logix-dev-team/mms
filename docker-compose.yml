@@ -1,0 +1,18 @@
+name: logix
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: logix
+      POSTGRES_PASSWORD: logix
+      POSTGRES_DB: logix
+    ports:
+      - "127.0.0.1:5462:5432"
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logix -d logix"]
+      interval: 2s
+      retries: 20
+volumes:
+  db:

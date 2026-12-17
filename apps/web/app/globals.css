@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* From logixcontact.com. Text on brand blue is near-black, as on the site: white is too faint on it. */
+:root {
+  --background: #ffffff;
+  --foreground: #1d1d1d;
+  --card: #ffffff;
+  --card-foreground: #1d1d1d;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1d;
+  --primary: #348ff8;
+  --primary-foreground: #1d1d1d;
+  --secondary: #edf1f6;
+  --secondary-foreground: #1d1d1d;
+  --muted: #f5f7fa;
+  --muted-foreground: #5c6470;
+  --accent: #e9f3ff;
+  --accent-foreground: #1d1d1d;
+  --destructive: #c22f1d;
+  --border: #e1e6ec;
+  --input: #d3dae3;
+  --ring: #1260bf;
+  --radius: 0.75rem;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #1d1d1d;
+  --sidebar-primary: #348ff8;
+  --sidebar-primary-foreground: #1d1d1d;
+  --sidebar-accent: #e9f3ff;
+  --sidebar-accent-foreground: #1d1d1d;
+  --sidebar-border: #e1e6ec;
+  --sidebar-ring: #1260bf;
+}
+
+@theme inline {
+  --font-sans: var(--font-dm-sans), Arial, sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* What shadcn has no token for. */
+@theme {
+  /* Brand blue dark enough for text on white. */
+  --color-link: #1260bf;
+  --color-ok: #15803d;
+  --color-ok-soft: #e3f6e8;
+  --color-low: #ffc53d;
+  --color-low-soft: #fff4d6;
+  --color-low-text: #8a5800;
+  --color-out-soft: #fdecea;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    color-scheme: light;
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground text-[15px] leading-normal antialiased;
+  }
+  a:focus-visible,
+  summary:focus-visible,
+  [tabindex="0"]:focus-visible {
+    @apply outline-ring rounded-sm outline-2 outline-offset-2;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+}
+
+@layer components {
+  .color-input {
+    @apply size-9 shrink-0 cursor-pointer appearance-none rounded-full border border-foreground/20 bg-transparent p-0;
+  }
+  .color-input::-webkit-color-swatch-wrapper {
+    padding: 3px;
+  }
+  /* Separate rules: a browser drops a whole rule that names another browser's pseudo-element. */
+  .color-input::-webkit-color-swatch {
+    border: 0;
+    border-radius: 999px;
+  }
+  .color-input::-moz-color-swatch {
+    border: 0;
+    border-radius: 999px;
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "logix",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "dev:api": "npm run dev -w @logix/api",
+    "dev:web": "npm run dev -w @logix/web",
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "test": "npm test -w @logix/api",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

@@ -1,0 +1,158 @@
+import { z } from "zod";
+
+/** Currencies with two decimal places, since money is stored in hundredths. */
+export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "AUD", "CAD", "SGD"] as const;
+export const statuses = ["draft", "active", "archived"] as const;
+export const adjustmentReasons = ["received", "sold", "returned", "damaged", "correction"] as const;
+
+const MAX_INT = 2_147_483_647;
+const MAX_QUANTITY = 1_000_000;
+
+const name = z.string().trim().min(1, "Enter a name.").max(200);
+const shortText = z.string().trim().max(200);
+const longText = z.string().trim().max(5000);
+const cents = z.number().int().min(0).max(MAX_INT);
+const quantity = z.number().int().min(0).max(MAX_QUANTITY);
+const optionText = z.string().trim().min(1, "Option names and values can't be empty.").max(60);
+
+const uploadPath = /^\/uploads\/[0-9a-f-]{36}\.(png|jpg|webp)$/;
+const image = z
+  .string()
+  .max(2000)
+  .refine(
+    (s) => uploadPath.test(s) || z.url({ protocol: /^https?$/ }).safeParse(s).success,
+    "An image must be an upload or a full web address.",
+  );
+const hex = z
+  .string()
+  .regex(/^#[0-9a-f]{6}$/i, "Enter a color like #1f3a6e.")
+  .toLowerCase();
+const color = z.object({ name: optionText, hex, image: image.nullable() });
+
+const differ = (names: string[]) => new Set(names.map((n) => n.toLowerCase())).size === names.length;
+
+const atLeastOneField = (body: object) => Object.keys(body).length > 0;
+const nothingToUpdate = "Send at least one field to update.";
+
+export const idParams = z.object({ id: z.uuid() });
+
+/** Where a marketplace sells. The website has a logo for each. */
+export const channels = ["amazon", "noon", "shopify", "website", "other"] as const;
+
+export const marketplaceCreate = z.object({
+  name,
+  channel: z.enum(channels).default("other"),
+  description: longText.optional(),
+  currency: z.enum(currencies),
+});
+export const marketplaceUpdate = z
+  .strictObject({ name, channel: z.enum(channels), description: longText, currency: z.enum(currencies) })
+  .partial()
+  .refine(atLeastOneField, nothingToUpdate);
+
+const variantFields = z.object({
+  sku: z.string().trim().min(1, "Enter a SKU.").max(80),
+  barcode: shortText,
+  priceCents: cents,
+  currency: z.enum(currencies),
+  costCents: cents.nullable(),
+  lowStockAt: quantity,
+});
+
+export const variantCreate = variantFields
+  .partial({ currency: true, barcode: true, costCents: true, lowStockAt: true })
+  .extend({
+    options: z.record(optionText, optionText).optional(),
+    /** Opening stock; recorded as an "initial" movement. */
+    stock: quantity.optional(),
+  });
+export const variantAdd = variantCreate.extend({
+  /** Sets how the new variant's color looks. Ignored when the product has no color option. */
+  color: color.omit({ name: true }).optional(),
+});
+// Strict, so that sending `stock` is an error instead of being ignored.
+export const variantUpdate = z.strictObject(variantFields.shape).partial().refine(atLeastOneField, nothingToUpdate);
+
+const productFields = z.object({
+  name,
+  description: longText,
+  brand: shortText,
+  category: shortText,
+  images: z.array(image).max(8, "A product can have up to 8 images."),
+  colors: z
+    .array(color)
+    .max(200)
+    .refine((colors) => differ(colors.map((c) => c.name)), "Color names must be different."),
+  status: z.enum(statuses),
+});
+
+export const productCreate = productFields
+  .partial({ description: true, brand: true, category: true, images: true, colors: true, status: true })
+  .extend({
+    optionNames: z
+      .array(optionText)
+      .max(3, "A product can have up to 3 options.")
+      .refine(differ, "Option names must be different.")
+      .optional(),
+    colorOption: optionText.nullable().optional(),
+    variants: z.array(variantCreate).min(1, "Add at least one variant.").max(200),
+  })
+  .refine(
+    (p) => !p.colorOption || p.optionNames?.includes(p.colorOption),
+    "The color option must be one of the options.",
+  );
+export const productUpdate = z.strictObject(productFields.shape).partial().refine(atLeastOneField, nothingToUpdate);
+
+export const productQuery = z.object({
+  marketplace: z.uuid().optional(),
+  q: z.string().trim().max(200).optional(),
+  /** Archived products are left out unless asked for. */
+  status: z.enum(statuses).optional(),
+  stock: z.enum(["ok", "low", "out"]).optional(),
+  color: shortText.optional(),
+  size: shortText.optional(),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export const stockAdjustment = z
+  .object({
+    delta: z
+      .number()
+      .int()
+      .min(-MAX_QUANTITY)
+      .max(MAX_QUANTITY)
+      .refine((n) => n !== 0, "Enter a quantity other than 0."),
+    reason: z.enum(adjustmentReasons),
+    note: shortText.optional(),
+  })
+  .refine((a) => a.reason !== "sold" || a.delta < 0, "A sale must lower the stock.");
+
+export const movementQuery = z.object({
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+/** For the dashboard and the marketplace performance page. */
+export const periodQuery = z.object({
+  days: z.coerce
+    .number()
+    .pipe(z.union([z.literal(7), z.literal(30), z.literal(90)]))
+    .default(30),
+});
+
+const email = z.string().trim().toLowerCase().max(200).pipe(z.email("Enter a valid email address."));
+const newPassword = z
+  .string()
+  .min(10, "Use at least 10 characters for the password.")
+  .max(200, "Use at most 200 characters for the password.");
+
+export const accountSetup = z.object({ name, email, password: newPassword });
+export const login = z.object({ email, password: z.string().max(200) });
+export const profileUpdate = z
+  .strictObject({ name, email, avatar: z.string().regex(uploadPath, "A photo must be an upload.").nullable() })
+  .partial()
+  .refine(atLeastOneField, nothingToUpdate);
+export const passwordChange = z.object({ currentPassword: z.string().max(200), newPassword });
+
+export type VariantCreate = z.infer<typeof variantCreate>;
