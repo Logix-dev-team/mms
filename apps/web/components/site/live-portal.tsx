@@ -995,9 +995,9 @@ function MarketsPage(props: {
                 <dl className="divide-y divide-border px-4 py-1 text-[13.5px]">
                   {(
                     [
-                      ["Revenue", store ? aed(m.revenue + live.revenue) : "Stock only", m.revenue + live.revenue],
-                      ["Sales recorded", store ? n(m.sales + live.sales) : "–", m.sales + live.sales],
-                      ["Units sold", store ? n(m.units + live.units) : "–", m.units + live.units],
+                      ["Revenue", store ? aed(m.revenue + live.revenue) : "Stock only", store ? m.revenue + live.revenue : null],
+                      ["Sales recorded", store ? n(m.sales + live.sales) : "–", store ? m.sales + live.sales : null],
+                      ["Units sold", store ? n(m.units + live.units) : "–", store ? m.units + live.units : null],
                       ["SKUs", n(m.skus), m.skus],
                       ["Current stock", n(totals[m.place]), totals[m.place]],
                     ] as const
@@ -1005,7 +1005,11 @@ function MarketsPage(props: {
                     <div key={label} className="flex justify-between gap-3 py-2">
                       <dt className="text-muted-foreground">{label}</dt>
                       <dd className="font-semibold">
-                        <Tick value={value}>{text}</Tick>
+                        {value === null ? (
+                          text
+                        ) : (
+                          <Tick value={value} format={label === "Revenue" ? (v) => aed(Math.round(v)) : undefined} />
+                        )}
                       </dd>
                     </div>
                   ))}
