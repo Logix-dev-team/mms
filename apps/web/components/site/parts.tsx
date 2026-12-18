@@ -1,10 +1,9 @@
 import { getImageProps } from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { demoLink, type Feature } from "@/lib/site";
+import { demoLink } from "@/lib/site";
 import { cn } from "@/lib/utils";
 import { Reveal, ScrollIn } from "./motion";
-import { SoonTag } from "./new-features";
 
 /** The width every part of the website keeps to. */
 export const wide = "mx-auto max-w-7xl px-5 sm:px-8";
@@ -82,20 +81,83 @@ export const Heading = ({ children, className }: { children: ReactNode; classNam
   </Reveal>
 );
 
-/** The first words of every page but the home page. */
-export function PageTop({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
+/** The first words of every page but the home page. Centred pages also get the light from above the home page has. */
+export function PageTop({
+  title,
+  text,
+  eyebrow,
+  crumb,
+  center,
+  children,
+}: {
+  title: string;
+  text: string;
+  eyebrow?: string;
+  /** A link back to the page above this one, such as Features above a feature. */
+  crumb?: { href: string; label: string };
+  center?: boolean;
+  children?: ReactNode;
+}) {
   return (
     <section className="relative isolate overflow-hidden">
       <div aria-hidden className="glow absolute inset-0 -z-10 opacity-70" />
-      <div aria-hidden className="grid-lines absolute inset-0 -z-10" />
-      <div className={cn(wide, "pt-14 pb-12 sm:pt-20 sm:pb-16")}>
-        <h1 className="shine max-w-4xl pb-1 font-display text-[clamp(2.6rem,5.6vw,4.6rem)] leading-[1.02] text-balance">{title}</h1>
-        <p className="mt-6 max-w-xl text-lg leading-relaxed text-night/75 sm:text-xl">{text}</p>
-        {children}
+      <div aria-hidden className="grid-lines absolute inset-0 -z-10 [mask-image:radial-gradient(ellipse_80%_70%_at_50%_0%,#000,transparent)]" />
+      {center && (
+        <div
+          aria-hidden
+          className="absolute -top-64 left-1/2 -z-10 h-[34rem] w-[64rem] max-w-[180%] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgb(255_106_19/0.16),transparent)]"
+        />
+      )}
+      <div className={cn(wide, "pt-12 pb-12 sm:pt-20 sm:pb-16", center && "text-center")}>
+        {crumb && (
+          <Reveal>
+            <Link
+              href={crumb.href}
+              className="group mb-6 inline-flex items-center gap-2 text-[14px] font-medium text-night/60 transition-colors hover:text-night"
+            >
+              <span aria-hidden className="transition-transform duration-300 group-hover:-translate-x-1">
+                ←
+              </span>
+              {crumb.label}
+            </Link>
+          </Reveal>
+        )}
+        {eyebrow && (
+          <div className={cn(crumb && "block")}>
+            <Eyebrow>{eyebrow}</Eyebrow>
+          </div>
+        )}
+        <Reveal>
+          <h1
+            className={cn(
+              "shine max-w-4xl pb-1 font-display text-[clamp(2.4rem,5.6vw,4.6rem)] leading-[1.02] text-balance",
+              eyebrow && "mt-6",
+              center && "mx-auto",
+            )}
+          >
+            {title}
+          </h1>
+        </Reveal>
+        <Reveal delay={0.1}>
+          <p className={cn("mt-6 max-w-xl text-lg leading-relaxed text-night/70 sm:text-xl", center && "mx-auto")}>{text}</p>
+        </Reveal>
+        {children && <Reveal delay={0.2}>{children}</Reveal>}
       </div>
     </section>
   );
 }
+
+/** The two buttons under the words at the top of a page. */
+export const TopButtons = ({ second }: { second?: { href: string; label: string } }) => (
+  <div className={cn(buttonRow, "mt-9")}>
+    <MainButton className="w-full sm:w-auto" />
+    {second && (
+      <SecondButton href={second.href} className="w-full sm:w-auto">
+        {second.label}
+      </SecondButton>
+    )}
+  </div>
+);
 
 /** A page of the portal. Phones get a picture of the portal on a phone, so that it can be read. */
 export function Screenshot({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) {
@@ -116,35 +178,34 @@ export function Screenshot({ shot, label, priority }: { shot: string; label: str
   );
 }
 
-/** A screenshot in the dark frame of a screen, cut off at the bottom by whatever comes next. */
-export const Device = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
-  <div className="relative rounded-t-[1.4rem] border border-b-0 border-glass/10 bg-glass/[0.03] p-1.5 pb-0 shadow-[0_-20px_80px_-30px_rgb(255_106_19/0.35)] sm:rounded-t-[1.8rem] sm:p-2.5 sm:pb-0">
-    <div className="max-h-[28rem] overflow-hidden rounded-t-[1.05rem] bg-white sm:max-h-[40rem] sm:rounded-t-[1.3rem]">
-      <Screenshot shot={shot} label={label} priority={priority} />
+/**
+ * A screenshot in a browser window, with the page's name in its title bar. It is cut to a height that suits the screen
+ * and fades into the page at the bottom, so it never ends on a hard edge.
+ */
+export const Stage = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
+  <div className="relative isolate mx-auto max-w-6xl">
+    {/* The orange light behind the window. */}
+    <div
+      aria-hidden
+      className="absolute -inset-x-6 -top-12 bottom-1/3 -z-10 rounded-full bg-[radial-gradient(closest-side,rgb(255_106_19/0.25),transparent)] blur-2xl sm:-inset-x-16"
+    />
+    <div className="rounded-[1.1rem] border border-glass/12 bg-glass/[0.04] p-1.5 shadow-[0_50px_120px_-40px_rgb(0_0_0/0.95)] [mask-image:linear-gradient(to_bottom,#000_62%,transparent)] sm:rounded-[1.4rem] sm:p-2">
+      <div className="overflow-hidden rounded-[0.8rem] bg-white sm:rounded-[1rem]">
+        <div className="flex items-center gap-3 border-b border-[#e4e6ec] bg-[#f7f8fa] px-4 py-2.5 text-[13px] text-[#5b6178]">
+          <span aria-hidden className="flex w-12 gap-1.5">
+            <span className="size-2.5 rounded-full bg-[#ff5f57]" />
+            <span className="size-2.5 rounded-full bg-[#febc2e]" />
+            <span className="size-2.5 rounded-full bg-[#28c840]" />
+          </span>
+          <span className="mx-auto truncate font-medium">Stoklix · {label}</span>
+          <span aria-hidden className="w-12" />
+        </div>
+        <div className="max-h-[32rem] overflow-hidden sm:max-h-[46rem]">
+          <Screenshot shot={shot} label={label} priority={priority} />
+        </div>
+      </div>
     </div>
   </div>
-);
-
-/** A screenshot on a green field with rings around it. */
-export const Stage = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
-  <div className="relative isolate overflow-hidden rounded-3xl border border-glass/[0.06] bg-mist px-4 pt-6 sm:px-12 sm:pt-14 lg:px-20">
-    <div aria-hidden className="glow absolute inset-0 -z-10 opacity-60" />
-    <Device shot={shot} label={label} priority={priority} />
-  </div>
-);
-
-export const FeatureLinks = ({ features }: { features: Feature[] }) => (
-  <ul className="grid gap-x-14 sm:grid-cols-2 lg:grid-cols-3">
-    {features.map(({ slug, label, summary, soon }) => (
-      <li key={slug} className="border-t border-night/15 pt-5 pb-9">
-        <Link href={`/features/${slug}`} className="text-lg font-semibold underline-offset-4 hover:underline">
-          {label}
-        </Link>
-        {soon && <SoonTag className="ml-3 align-[3px]" />}
-        <p className="mt-1.5 text-night/75">{summary}</p>
-      </li>
-    ))}
-  </ul>
 );
 
 export function CallToAction() {

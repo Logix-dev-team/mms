@@ -1,10 +1,10 @@
-import { Check } from "lucide-react";
 import type { Metadata } from "next";
-import { CallToAction, Heading, MainButton, PageTop, wide } from "@/components/site/parts";
+import { ScrollIn } from "@/components/site/motion";
 import { UsageCosts } from "@/components/site/new-features";
-import { Plans } from "@/components/site/plans";
+import { CallToAction, Eyebrow, Heading, PageTop, wide } from "@/components/site/parts";
+import { PlanPicker } from "@/components/site/plan-picker";
+import { ComparePlans } from "@/components/site/plans";
 import { QuestionList } from "@/components/site/question-list";
-import { inEveryPlan } from "@/lib/plans";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
@@ -42,31 +42,39 @@ export default function PricingPage() {
   return (
     <main>
       <PageTop
+        center
+        eyebrow="Pricing"
         title="Pay for the orders you handle"
         text="Orders, inventory, profit, advertising and reports are in every plan. They differ in how many orders, people and places they cover."
-      >
-        <div className="mt-8">
-          <MainButton />
-        </div>
-      </PageTop>
-      <section aria-label="Plans" className={wide}>
-        <Plans />
-        <div className="mt-10 flex flex-wrap gap-x-9 gap-y-3">
-          <h2 className="font-semibold">In every plan</h2>
-          <ul className="flex flex-wrap gap-x-7 gap-y-3 text-night/80">
-            {inEveryPlan.map((text) => (
-              <li key={text} className="flex items-center gap-2">
-                <Check aria-hidden className="size-4.5 text-link" strokeWidth={2.5} /> {text}
-              </li>
-            ))}
-          </ul>
-        </div>
+      />
+
+      <section aria-label="Find your plan" className={cn(wide, "pb-24 sm:pb-32")}>
+        <ScrollIn from="grow">
+          <PlanPicker />
+        </ScrollIn>
       </section>
-      <section className={cn(wide, "pt-20 sm:pt-28")}>
-        <UsageCosts />
+
+      <section id="compare" className={cn(wide, "scroll-mt-24 pb-24 sm:pb-32")}>
+        <div className="mb-10 text-center">
+          <Eyebrow>Side by side</Eyebrow>
+          <Heading className="mx-auto mt-5">Compare the plans</Heading>
+        </div>
+        <ScrollIn>
+          <ComparePlans />
+        </ScrollIn>
       </section>
-      <section className={cn(wide, "grid gap-x-20 gap-y-8 py-20 sm:py-28 lg:grid-cols-[2fr_3fr]")}>
-        <Heading>About paying</Heading>
+
+      <section className={cn(wide, "pb-24 sm:pb-32")}>
+        <ScrollIn>
+          <UsageCosts />
+        </ScrollIn>
+      </section>
+
+      <section className={cn(wide, "grid gap-x-20 gap-y-8 pb-24 sm:pb-32 lg:grid-cols-[2fr_3fr]")}>
+        <div>
+          <Eyebrow>Questions</Eyebrow>
+          <Heading className="mt-5">About paying</Heading>
+        </div>
         <QuestionList questions={questions} />
       </section>
       <CallToAction />

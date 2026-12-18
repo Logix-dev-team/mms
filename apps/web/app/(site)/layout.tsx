@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Logo } from "@/components/logo";
 import { SiteFooter } from "@/components/site/footer";
 import { MobileMenu } from "@/components/site/mobile-menu";
+import { NavLinks } from "@/components/site/nav-links";
 import { demoLink } from "@/lib/site";
 
 const pages = [
@@ -22,13 +23,7 @@ export default function SiteLayout({ children }: LayoutProps<"/">) {
           <Link href="/" className="mr-auto min-w-0 shrink">
             <Logo className="h-[22px] min-[360px]:h-6 min-[400px]:h-7 sm:h-8" />
           </Link>
-          <nav aria-label="Main" className="mr-3 flex gap-7 max-lg:hidden">
-            {pages.map(({ href, label }) => (
-              <Link key={href} href={href} className="text-night/70 transition-colors hover:text-night">
-                {label}
-              </Link>
-            ))}
-          </nav>
+          <NavLinks pages={pages} />
           {/* Accounts are set up with us after a demo, so there is no sign-in or sign-up here. */}
           <a
             href={demoLink}
