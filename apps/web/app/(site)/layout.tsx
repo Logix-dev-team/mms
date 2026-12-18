@@ -15,7 +15,7 @@ const pages = [
 /** The public website. It doesn't need the API, so it stays up when the portal doesn't. */
 export default function SiteLayout({ children }: LayoutProps<"/">) {
   return (
-    <div className="site min-h-screen text-[17px] text-night">
+    <div className="site min-h-screen overflow-x-clip text-[17px] text-night">
       {/* Glass that stays at the top while the page moves under it. */}
       <header className="sticky top-0 z-40 border-b border-glass/[0.06] bg-[#06070b]/70 backdrop-blur-xl backdrop-saturate-150">
         <div className="mx-auto flex h-[4.5rem] max-w-7xl items-center gap-2.5 px-4 min-[400px]:gap-4 min-[400px]:px-5 sm:gap-5 sm:px-8 text-[15px] font-medium whitespace-nowrap">

@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { demoLink, type Feature } from "@/lib/site";
 import { cn } from "@/lib/utils";
-import { Reveal } from "./motion";
+import { Reveal, ScrollIn } from "./motion";
 import { SoonTag } from "./new-features";
 
 /** The width every part of the website keeps to. */
@@ -150,7 +150,7 @@ export const FeatureLinks = ({ features }: { features: Feature[] }) => (
 export function CallToAction() {
   return (
     <section className={cn(wide, "pb-24 sm:pb-32")}>
-      <Reveal>
+      <ScrollIn from="grow">
         <div className="relative isolate overflow-hidden rounded-[2rem] border border-glass/10 bg-[#0b0d15] px-6 py-20 text-center sm:px-14 sm:py-28">
           <div aria-hidden className="grid-lines absolute inset-0 -z-10 [mask-image:radial-gradient(ellipse_60%_70%_at_50%_100%,#000,transparent)]" />
           <div
@@ -170,7 +170,7 @@ export function CallToAction() {
             </SecondButton>
           </div>
         </div>
-      </Reveal>
+      </ScrollIn>
     </section>
   );
 }

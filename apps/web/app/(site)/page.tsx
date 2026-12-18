@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { ArrowDownToLine, Check, Eye, Megaphone, MessageCircle, MessagesSquare, Sparkles, Truck } from "lucide-react";
 import { AdsCloseUp, MonthsCloseUp, OrdersCloseUp, ProfitCloseUp } from "@/components/site/close-ups";
 import { HeroTop, ProductTour } from "@/components/site/hero";
-import { Reveal, Spotlight } from "@/components/site/motion";
+import { OrdersScene } from "@/components/site/orders-scene";
+import { Reveal, ScrollIn, ScrollWords, Spotlight } from "@/components/site/motion";
 import { FeatureTabs, type FeatureTab } from "@/components/site/feature-tabs";
 import { Hub } from "@/components/site/hub";
 import { AiChat, DispatchFlow, PhoneChat, SoonTag, UsageCosts } from "@/components/site/new-features";
@@ -112,7 +113,7 @@ function NewFeature({
           <TextLink href={link}>See how it will work</TextLink>
         </Reveal>
       </div>
-      <Reveal>{visual}</Reveal>
+      <ScrollIn from={flip ? "left" : "right"}>{visual}</ScrollIn>
     </section>
   );
 }
@@ -136,6 +137,8 @@ export default function HomePage() {
         </div>
       </section>
 
+      <OrdersScene />
+
       <section className={cn(wide, "pt-24 pb-20 sm:pt-32 sm:pb-28")}>
         <div className="mx-auto max-w-3xl text-center">
           <Heading>Find out on Tuesday, not on Sunday</Heading>
@@ -144,7 +147,7 @@ export default function HomePage() {
           </p>
         </div>
         <div className="mx-auto mt-10 max-w-5xl sm:mt-12">
-          <Reveal><WeekScene /></Reveal>
+          <ScrollIn><WeekScene /></ScrollIn>
         </div>
       </section>
 
@@ -160,13 +163,13 @@ export default function HomePage() {
           </p>
         </div>
         <div className="mt-10 sm:mt-12">
-          <Reveal><StockTable /></Reveal>
+          <ScrollIn><StockTable /></ScrollIn>
         </div>
         <TextLink href="/features/inventory">More about inventory</TextLink>
       </section>
 
       <section className={cn(wide, "pb-28 sm:pb-40")}>
-        <Reveal>
+        <ScrollIn from="grow">
         <Spotlight className="grid items-center gap-x-12 gap-y-14 overflow-hidden rounded-[2rem] bg-gradient-to-b from-mist to-[#0a0c13] px-6 py-14 sm:px-12 sm:py-16 lg:grid-cols-2 lg:px-16">
           <div>
             <Eyebrow className="bg-white">Connections</Eyebrow>
@@ -213,18 +216,16 @@ export default function HomePage() {
             </Reveal>
           </div>
         </Spotlight>
-        </Reveal>
+        </ScrollIn>
       </section>
 
       <section id="coming" className={cn(wide, "pb-24 text-center sm:pb-32")}>
         <Eyebrow>Coming next</Eyebrow>
         <Heading className="mx-auto mt-5">More than stock. Run the whole business here.</Heading>
-        <Reveal>
-          <p className="mx-auto mt-5 max-w-2xl text-lg text-night/65">
-            Orders already land in Stoklix. Next, you&apos;ll ship them, keep customers updated on WhatsApp, and have an
-            assistant watch it all for you.
-          </p>
-        </Reveal>
+        <ScrollWords
+          className="mx-auto mt-6 max-w-3xl text-[clamp(1.25rem,2.6vw,1.9rem)] leading-snug font-medium text-night"
+          text="Orders already land in Stoklix. Next, you'll ship them, keep customers updated on WhatsApp, and have an assistant watch it all for you."
+        />
       </section>
 
       <NewFeature
@@ -276,7 +277,7 @@ export default function HomePage() {
           <Heading className="mx-auto mt-5">Everything that happens after the sale</Heading>
         </div>
         <div className="mt-10 sm:mt-14">
-          <Reveal><FeatureTabs tabs={parts} /></Reveal>
+          <ScrollIn><FeatureTabs tabs={parts} /></ScrollIn>
         </div>
         <p className="mt-6 text-[15px] text-night/70">The figures on this page are from a sample shop.</p>
       </section>
@@ -291,12 +292,12 @@ export default function HomePage() {
           </p>
           <TextLink href="/features/team">What each role can do</TextLink>
         </div>
-        <Reveal>
+        <ScrollIn from="right">
           <Spotlight className="overflow-hidden rounded-[2rem] bg-gradient-to-b from-mist to-[#0a0c13] p-4 sm:p-10">
             <div aria-hidden className="glow absolute inset-0 -z-10 opacity-40" />
             <RolePreview />
           </Spotlight>
-        </Reveal>
+        </ScrollIn>
       </section>
 
       <section className={cn(wide, "pb-28 sm:pb-40")}>
@@ -322,7 +323,7 @@ export default function HomePage() {
             </p>
           </div>
           <div className="mt-10 sm:mt-14">
-            <Reveal><PlanPicker /></Reveal>
+            <ScrollIn from="grow"><PlanPicker /></ScrollIn>
           </div>
           <div className="text-center">
             <TextLink href="/pricing">Compare the plans</TextLink>
