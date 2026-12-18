@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { AdsCloseUp, MonthsCloseUp, ProfitCloseUp, ProgressCloseUp } from "@/components/site/close-ups";
 import { FeatureDetail } from "@/components/site/feature-detail";
+import { AiChat, DispatchFlow, PhoneChat, SoonTag } from "@/components/site/new-features";
 import { CallToAction, FeatureLinks, Heading, MainButton, PageTop, Stage, wide } from "@/components/site/parts";
 import { features } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -12,6 +13,9 @@ const closeUps: Record<string, ReactNode> = {
   sales: <ProfitCloseUp />,
   advertising: <AdsCloseUp />,
   reports: <MonthsCloseUp />,
+  dispatch: <DispatchFlow />,
+  whatsapp: <PhoneChat />,
+  assistant: <AiChat />,
 };
 
 export const dynamicParams = false;
@@ -28,11 +32,16 @@ export async function generateMetadata({ params }: PageProps<"/features/[slug]">
 }
 
 export default async function FeaturePage({ params }: PageProps<"/features/[slug]">) {
-  const { slug, label, title, intro, shot, points } = await find(params);
+  const { slug, label, title, intro, shot, points, soon } = await find(params);
   const closeUp = closeUps[slug];
   return (
     <main>
       <PageTop title={title} text={intro}>
+        {soon && (
+          <p className="mt-6 flex flex-wrap items-center gap-3 text-night/60">
+            <SoonTag /> Not in the portal yet. This page shows what is coming.
+          </p>
+        )}
         <div className="mt-8">
           <MainButton />
         </div>
@@ -51,7 +60,7 @@ export default async function FeaturePage({ params }: PageProps<"/features/[slug
             </div>
           ))}
         </dl>
-        {closeUp && <div className="rounded-2xl border border-night/15 p-5 sm:p-8">{closeUp}</div>}
+        {closeUp && <div className="rounded-3xl bg-mist p-5 sm:p-8">{closeUp}</div>}
       </section>
       <FeatureDetail slug={slug} />
       <section className={cn(wide, "pt-20 pb-12 sm:pt-28")}>

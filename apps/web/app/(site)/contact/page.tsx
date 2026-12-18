@@ -39,20 +39,16 @@ export default function ContactPage() {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="mt-5 inline-flex h-12 items-center rounded-lg bg-night px-6 font-semibold text-white hover:bg-night/85"
+              className="mt-5 inline-flex h-12 items-center rounded-full bg-night px-6 font-semibold text-[#06070b] transition hover:bg-glass"
             >
               {link}
             </a>
           </div>
         ))}
         <p className="border-t border-night/15 pt-8 text-night/75 sm:col-span-2">
-          Already have an account?{" "}
-          <a href="/portal/login" className="font-semibold text-night underline underline-offset-4">
-            Sign in
-          </a>
-          . Looking for a quick answer? Try the{" "}
+          Looking for a quick answer? Try the{" "}
           <Link href="/questions" className="font-semibold text-night underline underline-offset-4">
-            questions page
+            FAQs page
           </Link>
           .
         </p>

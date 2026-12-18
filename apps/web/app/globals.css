@@ -77,12 +77,156 @@
 @theme {
   --color-night: #121c4a;
   --color-beam: #ff6a13;
-  --color-mist: #f1f4fc;
+  --color-mist: #f0f9ec;
+  /* The green of the website: buttons, labels and the rings behind pictures. */
+  --color-leaf: #7ed86b;
+  --color-leaf-soft: #ddf5d4;
+  --color-leaf-text: #2c6e1f;
+  /* Always white, for light on the dark website (where "white" is a surface). */
+  --color-glass: #ffffff;
 }
 @utility font-display {
-  font-family: var(--font-archivo), Arial, sans-serif;
+  font-family: var(--font-geist), Arial, sans-serif;
   font-weight: 600;
   letter-spacing: -0.035em;
+}
+
+/*
+ * The public website is dark. Its components are written with the portal's tokens (night for text, white and mist
+ * for surfaces), so turning those round here turns the whole site, and a solid navy button becomes a light one.
+ */
+.site {
+  color-scheme: dark;
+  --color-night: #eceef6;
+  --color-white: #0d0f17;
+  --color-mist: #12141f;
+  --color-leaf: #6fdc8c;
+  --color-leaf-soft: rgb(111 220 140 / 0.12);
+  --color-leaf-text: #8ff0a8;
+  --color-low-soft: rgb(255 197 61 / 0.13);
+  --color-low-text: #ffd47a;
+  --color-out-soft: rgb(255 92 72 / 0.14);
+  --color-ok-soft: rgb(111 220 140 / 0.12);
+  --color-ok: #8ff0a8;
+  --color-return-soft: rgb(167 139 250 / 0.14);
+  --color-return: #c4b5fd;
+  --color-link: #9db0ff;
+  --background: #06070b;
+  --foreground: #eceef6;
+  --card: #0d0f17;
+  --muted: #12141f;
+  --muted-foreground: #8a90a6;
+  --secondary: #171a26;
+  --accent: #171a26;
+  --destructive: #ff7a66;
+  --border: rgb(255 255 255 / 0.08);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #ff8a3d;
+  --glow-a: rgb(255 106 19 / 0.28);
+  --glow-b: rgb(91 104 255 / 0.22);
+  --rings: rgb(255 255 255 / 0.05);
+  background: #06070b;
+}
+/* The portal, shown inside the dark website: its own light colours again, so its parts look as they do in the app. */
+.portal-look {
+  color-scheme: light;
+  --color-night: #121c4a;
+  --color-white: #ffffff;
+  --color-mist: #f0f9ec;
+  --color-leaf: #7ed86b;
+  --color-leaf-soft: #ddf5d4;
+  --color-leaf-text: #2c6e1f;
+  --color-link: #2f49b8;
+  --color-ok: #15803d;
+  --color-ok-soft: #e3f6e8;
+  --color-low-soft: #fff4d6;
+  --color-low-text: #8a5800;
+  --color-out-soft: #fdecea;
+  --color-return: #6b2fc4;
+  --color-return-soft: #f1ecfd;
+  --background: #ffffff;
+  --foreground: #161b33;
+  --card: #ffffff;
+  --muted: #f7f8fa;
+  --muted-foreground: #5b6178;
+  --secondary: #eef0f5;
+  --accent: #eff2fb;
+  --destructive: #c22f1d;
+  --border: #e4e6ec;
+  --input: #d0d4df;
+  --ring: #2f49b8;
+  color: var(--foreground);
+}
+/* Fine lines on a grid, fading out at the edges. */
+@utility grid-lines {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 60% 55% at 50% 30%, #000 20%, transparent 75%);
+}
+/* Text lit from above, for the biggest headings. */
+@utility shine {
+  background: linear-gradient(180deg, #ffffff 20%, rgb(236 238 246 / 0.55));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+/* The brand orange, running into amber. */
+@utility ember {
+  background: linear-gradient(90deg, #ff6a13, #ffb35c);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+/* Rings that swell once and settle, like a breath. */
+@keyframes cellhit {
+  0% { background: #ffd9bf; color: #c2410c; transform: scale(1.12); }
+  100% { background: transparent; transform: scale(1); }
+}
+@keyframes sweep {
+  0%, 55% { transform: translateX(0) skewX(-12deg); }
+  100% { transform: translateX(500%) skewX(-12deg); }
+}
+@keyframes breathe {
+  0% { transform: scale(1.05); opacity: 0; }
+  50% { transform: scale(1.35); opacity: 0.75; }
+  100% { transform: scale(1.25); opacity: 0.6; }
+}
+/* A ring that leaves its shape and fades, like a drop in water. */
+@keyframes ripple {
+  from { transform: scale(1); opacity: 0.9; }
+  to { transform: scale(1.7); opacity: 0; }
+}
+/* A bar rising from the axis. */
+@keyframes grow {
+  from { transform: scaleY(0); }
+}
+/* One beat, for a figure that needs attention. */
+@keyframes beat {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.22); }
+}
+/* A small hop that says "you can press this". */
+@keyframes nudge {
+  0%, 30%, 100% { transform: translateY(0); }
+  12% { transform: translateY(-4px); }
+  20% { transform: translateY(0); }
+  25% { transform: translateY(-2px); }
+}
+/* Soft circles that fade out from the middle, as if dropped in water. Goes on an element that fills its parent. */
+@utility rings {
+  background: repeating-radial-gradient(
+    circle at center,
+    transparent 0 calc(var(--ring, 7rem) - 1px),
+    var(--rings, rgb(76 170 56 / 0.16)) calc(var(--ring, 7rem) - 1px) var(--ring, 7rem)
+  );
+  mask-image: radial-gradient(closest-side, #000 30%, transparent);
+}
+@utility glow {
+  background:
+    radial-gradient(ellipse 45% 40% at 30% 30%, var(--glow-a, #d6f4cb), transparent 70%),
+    radial-gradient(ellipse 45% 40% at 72% 38%, var(--glow-b, #ecf9e6), transparent 70%);
 }
 
 /* What shadcn has no token for. */

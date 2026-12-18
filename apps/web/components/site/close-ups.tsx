@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ChannelLogo } from "@/components/channel";
 import { OrderFunnel } from "@/components/order-funnel";
 import { OrderStatusTag } from "@/components/order-status";
+import { CountTo } from "@/components/site/count-to";
 import type { Channel, OrderStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -48,7 +49,9 @@ export const ProfitCloseUp = () => (
   <Figures head={["Last 30 days, AED", "Revenue", "Profit", "Margin"]}>
     {channels.map(({ name, channel, revenue, profit, margin }) => (
       <Row key={name} name={name} channel={channel} cells={[revenue, profit]}>
-        <span className="font-semibold">{margin}</span>
+        <span className="font-semibold">
+          <CountTo value={margin} />
+        </span>
       </Row>
     ))}
   </Figures>
@@ -98,7 +101,13 @@ export const MonthsCloseUp = () => (
           {(i === 0 || i === months.length - 1) && (
             <span className="mb-1.5 text-center text-[13px] font-semibold tabular-nums">{Math.round(revenue)}K</span>
           )}
-          <div className="rounded-t-[3px] bg-[#3f5fd6]" style={{ height: `${(revenue / 119.2) * 85}%` }} />
+          <div
+            className={cn(
+              "origin-bottom rounded-t-[4px] motion-safe:animate-[grow_0.7s_cubic-bezier(0.2,0.8,0.2,1)_both]",
+              i === months.length - 1 ? "bg-leaf" : "bg-night/15",
+            )}
+            style={{ height: `${(revenue / 119.2) * 85}%`, animationDelay: `${i * 45}ms` }}
+          />
         </div>
       ))}
     </div>
@@ -146,7 +155,7 @@ const Row = ({
     </th>
     {cells.map((cell, i) => (
       <td key={i} className="py-3.5 pl-2 text-right sm:pl-3">
-        {cell}
+        <CountTo value={cell} />
       </td>
     ))}
     <td className="py-3.5 pl-2 text-right sm:pl-3">{children}</td>

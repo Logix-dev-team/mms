@@ -5,7 +5,8 @@ import { features } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Features",
-  description: "Orders, inventory, profit, advertising, reports and team roles for marketplace sellers, in one portal.",
+  description:
+    "Orders, inventory, profit, advertising, reports and team roles for marketplace sellers, in one portal, with dispatch, WhatsApp messages and an AI assistant coming soon.",
 };
 
 export default function FeaturesPage() {

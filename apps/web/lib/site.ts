@@ -6,6 +6,9 @@ export const contact = {
   whatsapp: "https://wa.me/971523094645",
 };
 
+/** Nobody signs up on their own: every button leads to a demo, booked on WhatsApp. */
+export const demoLink = `${contact.whatsapp}?text=${encodeURIComponent("Hi, I'd like to book a demo of Stoklix.")}`;
+
 export type Feature = {
   slug: string;
   label: string;
@@ -16,6 +19,8 @@ export type Feature = {
   /** Its picture in public/product. */
   shot?: string;
   points: { title: string; text: string }[];
+  /** Planned, not in the portal yet. The website says so wherever it shows the feature. */
+  soon?: boolean;
 };
 
 /** Each one has a page at /features/[slug]. */
@@ -152,6 +157,91 @@ export const features: Feature[] = [
       {
         title: "A workspace for each business",
         text: "Each has its own logo, products, orders and team. Switch between them without signing out.",
+      },
+    ],
+  },
+  {
+    slug: "dispatch",
+    label: "Dispatch and tracking",
+    summary: "Confirm, pack and ship each order, book your courier, and give customers a page to track it.",
+    title: "From new order to the customer's door",
+    intro:
+      "Every order moves through the same steps, whichever store it came from. Book the courier from the order, add the tracking number once, and everyone can follow it.",
+    soon: true,
+    points: [
+      {
+        title: "One place to dispatch",
+        text: "See what is waiting to be confirmed, packed and shipped across all your stores, and print packing lists.",
+      },
+      {
+        title: "Your courier, connected for free",
+        text: "Tell us which courier you use and we connect it at no charge. You keep paying the courier directly, at your own rates.",
+      },
+      {
+        title: "A tracking page with your logo",
+        text: "Customers follow their order on a page with your name on it, not the courier's.",
+      },
+      {
+        title: "Cash on delivery, accounted for",
+        text: "See which orders were paid at the door and which money the courier still owes you.",
+      },
+    ],
+  },
+  {
+    slug: "whatsapp",
+    label: "WhatsApp messages",
+    summary: "Automatic WhatsApp updates for your customers at every step, and one inbox for your chats.",
+    title: "Tell customers where their order is, before they ask",
+    intro:
+      "Stoklix sends a WhatsApp message from your own business number when an order comes in, ships and arrives. You choose the steps and write the words.",
+    soon: true,
+    points: [
+      {
+        title: "A message at every step",
+        text: "Order received, shipped with a tracking link, out for delivery and delivered, each switched on or off by you, in English or Arabic.",
+      },
+      {
+        title: "Cash orders confirmed first",
+        text: "Customers paying on delivery tap Confirm before you ship, so you don't pay a courier for an order nobody wants.",
+      },
+      {
+        title: "One inbox for your chats",
+        text: "WhatsApp, Instagram and Facebook messages in one place. Turn a chat into an order and its items leave stock.",
+      },
+      {
+        title: "For your own stores",
+        text: "For orders from your website, Shopify and WordPress. Amazon and Noon don't let sellers message their buyers outside their own systems.",
+      },
+    ],
+  },
+  {
+    slug: "assistant",
+    label: "AI assistant",
+    summary: "Ask about your business in plain words, and get told what to restock and what is losing money.",
+    title: "An assistant that knows your whole business",
+    intro:
+      "It reads the same stock, orders and profit you see, and answers in plain words. It suggests; you decide.",
+    soon: true,
+    points: [
+      {
+        title: "Ask anything",
+        text: "Which products lost money last month? What sold best on Noon this week? Answers in seconds, not spreadsheets.",
+      },
+      {
+        title: "A morning briefing",
+        text: "Yesterday's orders and profit, what is running low and which orders are late, in the portal or on WhatsApp.",
+      },
+      {
+        title: "Restock before you run out",
+        text: "It works out how fast each product sells in each place, and tells you what to reorder or move.",
+      },
+      {
+        title: "Replies and listings, drafted",
+        text: "Drafts answers to customer chats from your real stock and order status, and product titles for each marketplace.",
+      },
+      {
+        title: "Only what your role allows",
+        text: "Someone who can't see margins can't get them from the assistant either.",
       },
     ],
   },

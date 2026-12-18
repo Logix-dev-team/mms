@@ -49,6 +49,25 @@ export const limits = [
   { key: "roles", label: "Roles" },
 ] as const;
 
+/** What is charged by use, on top of a plan, once these features are ready. */
+export const usage = [
+  {
+    title: "Courier connections",
+    price: "Free",
+    text: "We connect the courier you use at no charge. You pay the courier directly, at your own rates.",
+  },
+  {
+    title: "WhatsApp messages",
+    price: "Per message",
+    text: "Charged by the message, based on Meta's price for WhatsApp. You only pay for what you send.",
+  },
+  {
+    title: "AI assistant",
+    price: "Free to start",
+    text: "A free allowance every month. Use more and you pay for what you use.",
+  },
+];
+
 export const inEveryPlan = [
   "Orders",
   "Inventory and transfers",

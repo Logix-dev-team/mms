@@ -9,7 +9,7 @@ export const MobileMenu = ({ pages }: { pages: { href: string; label: string }[]
   <DropdownMenu>
     <DropdownMenuTrigger
       aria-label="Menu"
-      className="grid size-10 place-items-center rounded-lg border border-night/25 focus-visible:outline-2 focus-visible:outline-ring lg:hidden"
+      className="grid size-10 shrink-0 place-items-center rounded-full border border-night/20 bg-white focus-visible:outline-2 focus-visible:outline-ring lg:hidden"
     >
       <Menu aria-hidden className="size-5" />
     </DropdownMenuTrigger>

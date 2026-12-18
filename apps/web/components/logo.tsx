@@ -39,3 +39,15 @@ export function LogoMark({ className }: { className?: string }) {
     </svg>
   );
 }
+
+/** The name alone, without the symbol, for very large uses. */
+export function Wordmark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="112 0 371 91" role="img" aria-label={brandName} className={cn("h-8 w-auto", className)}>
+      <path d={letters} fill="currentColor" transform="translate(112 72)" />
+      <g transform="translate(389 19.3) scale(.119)">
+        <path d={arm + cross} fill="currentColor" />
+      </g>
+    </svg>
+  );
+}

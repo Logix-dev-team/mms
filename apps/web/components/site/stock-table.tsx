@@ -1,4 +1,7 @@
+"use client";
+
 import { ChannelLogo } from "@/components/channel";
+import { useSeen } from "@/lib/use-seen";
 import { cn } from "@/lib/utils";
 
 const places = [
@@ -19,9 +22,12 @@ const rows = [
 ];
 
 /** The stock of a few SKUs in each place, the way the portal shows it. */
-export const StockTable = () => (
+export function StockTable() {
+  const [ref, seen] = useSeen<HTMLDivElement>(0.3);
+  return (
   <div
-    className="relative overflow-x-auto rounded-xl border border-night/12 bg-white"
+    ref={ref}
+    className="relative overflow-x-auto rounded-2xl border border-night/12 bg-white"
     tabIndex={0}
     role="region"
     aria-label="Stock of five sample products in each place"
@@ -45,8 +51,15 @@ export const StockTable = () => (
         </tr>
       </thead>
       <tbody>
-        {rows.map(({ name, sku, stock }) => (
-          <tr key={sku} className="border-b border-night/8 last:border-0">
+        {rows.map(({ name, sku, stock }, row) => (
+          <tr
+            key={sku}
+            style={{ transitionDelay: `${row * 80}ms` }}
+            className={cn(
+              "border-b border-night/8 transition-[opacity,translate] duration-500 ease-out last:border-0 motion-reduce:transition-none",
+              seen ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0",
+            )}
+          >
             <th scope="row" className="py-3 pr-1 pl-3.5 text-left font-medium sm:px-5">
               {name}
               <span className="block text-[13px] font-normal max-sm:hidden text-night/60">{sku}</span>
@@ -57,7 +70,10 @@ export const StockTable = () => (
                   className={cn(
                     units <= LOW && "rounded-md px-1.5 py-1 font-semibold sm:px-2",
                     units <= LOW && (units ? "bg-low-soft text-low-text" : "bg-out-soft text-destructive"),
+                    // Once the rows are in, what needs attention gives one small beat.
+                    units <= LOW && seen && "inline-block motion-safe:animate-[beat_0.6s_ease-out_both]",
                   )}
+                  style={units <= LOW ? { animationDelay: `${600 + row * 80}ms` } : undefined}
                 >
                   {units}
                 </span>
@@ -69,4 +85,5 @@ export const StockTable = () => (
       </tbody>
     </table>
   </div>
-);
+  );
+}

@@ -1,47 +1,98 @@
 import { getImageProps } from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import type { Feature } from "@/lib/site";
+import { demoLink, type Feature } from "@/lib/site";
 import { cn } from "@/lib/utils";
+import { Reveal } from "./motion";
+import { SoonTag } from "./new-features";
 
 /** The width every part of the website keeps to. */
 export const wide = "mx-auto max-w-7xl px-5 sm:px-8";
 
-const button = "inline-flex h-12 items-center justify-center rounded-lg px-6 text-base font-semibold transition-colors";
+const button =
+  "inline-flex h-12 items-center justify-center gap-2 rounded-full px-6 text-[15px] font-semibold transition duration-300 active:scale-[0.98]";
 
-/** The button that matters most on a page. */
-export const MainButton = ({ className }: { className?: string }) => (
-  <a href="/portal/signup" className={cn(button, "bg-beam text-night hover:bg-[#ff8640]", className)}>
-    Create your account
+/** Two buttons side by side; on a phone they stack and take the same full width. */
+export const buttonRow = "mx-auto flex w-full max-w-sm flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:items-center";
+
+/** The button that matters most on a page: light, with the brand orange glowing under it. It books a demo, on WhatsApp. */
+export const MainButton = ({ className, children = "Book a demo" }: { className?: string; children?: ReactNode }) => (
+  <a
+    href={demoLink}
+    target="_blank"
+    rel="noreferrer"
+    className={cn(
+      button,
+      "group bg-[#f4f5fa] text-[#06070b] shadow-[0_0_0_1px_rgb(255_255_255/0.2),0_10px_40px_-10px_rgb(255_106_19/0.65)] hover:bg-glass hover:shadow-[0_0_0_1px_rgb(255_255_255/0.4),0_14px_50px_-8px_rgb(255_106_19/0.9)]",
+      className,
+    )}
+  >
+    {children}
+    <span aria-hidden className="transition-transform duration-300 group-hover:translate-x-0.5">
+      →
+    </span>
   </a>
 );
 
-export const SecondButton = ({ href, children }: { href: string; children: ReactNode }) => (
-  <Link href={href} className={cn(button, "border border-night/25 hover:border-night hover:bg-mist")}>
-    {children}
-  </Link>
-);
-
-export const TextLink = ({ href, children }: { href: string; children: ReactNode }) => (
+export const SecondButton = ({ href, className, children }: { href: string; className?: string; children: ReactNode }) => (
   <Link
     href={href}
-    className="mt-6 inline-block font-semibold text-link underline decoration-link/35 underline-offset-4 hover:decoration-link"
+    className={cn(button, "border border-glass/12 bg-glass/[0.04] text-night backdrop-blur hover:border-glass/25 hover:bg-glass/[0.08]", className)}
   >
     {children}
   </Link>
 );
 
+export const TextLink = ({ href, children }: { href: string; children: ReactNode }) => (
+  <Link href={href} className="group mt-6 inline-flex items-center gap-1.5 font-semibold text-night">
+    <span className="bg-[linear-gradient(currentColor,currentColor)] bg-[length:0%_1px] bg-bottom-left bg-no-repeat pb-0.5 transition-[background-size] duration-300 group-hover:bg-[length:100%_1px]">
+      {children}
+    </span>
+    <span aria-hidden className="text-beam transition-transform duration-300 group-hover:translate-x-1">
+      →
+    </span>
+  </Link>
+);
+
+/** The small label above a heading. */
+export const Eyebrow = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <Reveal>
+    <p
+      className={cn(
+        "inline-flex items-center gap-2 rounded-full border border-glass/10 bg-glass/[0.03] px-3.5 py-1.5 text-xs font-medium tracking-[0.12em] text-night/75 uppercase",
+        className,
+      )}
+    >
+      <span aria-hidden className="size-1.5 rounded-full bg-beam shadow-[0_0_10px_2px_rgb(255_106_19/0.7)]" />
+      {children}
+    </p>
+  </Reveal>
+);
+
 export const Heading = ({ children, className }: { children: ReactNode; className?: string }) => (
-  <h2 className={cn("max-w-2xl font-display text-[clamp(1.85rem,3.4vw,2.75rem)] leading-[1.1]", className)}>{children}</h2>
+  <Reveal>
+    <h2
+      className={cn(
+        "shine max-w-2xl pb-1 font-display text-[clamp(2.1rem,4.2vw,3.5rem)] leading-[1.05] text-balance",
+        className,
+      )}
+    >
+      {children}
+    </h2>
+  </Reveal>
 );
 
 /** The first words of every page but the home page. */
 export function PageTop({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
   return (
-    <section className={cn(wide, "pt-14 pb-12 sm:pt-20 sm:pb-16")}>
-      <h1 className="max-w-4xl font-display text-[clamp(2.4rem,5vw,4rem)] leading-[1.04] text-balance">{title}</h1>
-      <p className="mt-6 max-w-xl text-lg leading-relaxed text-night/75 sm:text-xl">{text}</p>
-      {children}
+    <section className="relative isolate overflow-hidden">
+      <div aria-hidden className="glow absolute inset-0 -z-10 opacity-70" />
+      <div aria-hidden className="grid-lines absolute inset-0 -z-10" />
+      <div className={cn(wide, "pt-14 pb-12 sm:pt-20 sm:pb-16")}>
+        <h1 className="shine max-w-4xl pb-1 font-display text-[clamp(2.6rem,5.6vw,4.6rem)] leading-[1.02] text-balance">{title}</h1>
+        <p className="mt-6 max-w-xl text-lg leading-relaxed text-night/75 sm:text-xl">{text}</p>
+        {children}
+      </div>
     </section>
   );
 }
@@ -65,22 +116,31 @@ export function Screenshot({ shot, label, priority }: { shot: string; label: str
   );
 }
 
-/** A screenshot standing in a field of navy, cut off at the bottom. */
-export const Stage = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
-  <div className="overflow-hidden rounded-2xl bg-night px-4 pt-4 sm:px-10 sm:pt-10 lg:px-14 lg:pt-14">
-    <div className="max-h-[34rem] overflow-hidden rounded-t-xl bg-white sm:max-h-none">
+/** A screenshot in the dark frame of a screen, cut off at the bottom by whatever comes next. */
+export const Device = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
+  <div className="relative rounded-t-[1.4rem] border border-b-0 border-glass/10 bg-glass/[0.03] p-1.5 pb-0 shadow-[0_-20px_80px_-30px_rgb(255_106_19/0.35)] sm:rounded-t-[1.8rem] sm:p-2.5 sm:pb-0">
+    <div className="max-h-[28rem] overflow-hidden rounded-t-[1.05rem] bg-white sm:max-h-[40rem] sm:rounded-t-[1.3rem]">
       <Screenshot shot={shot} label={label} priority={priority} />
     </div>
   </div>
 );
 
+/** A screenshot on a green field with rings around it. */
+export const Stage = ({ shot, label, priority }: { shot: string; label: string; priority?: boolean }) => (
+  <div className="relative isolate overflow-hidden rounded-3xl border border-glass/[0.06] bg-mist px-4 pt-6 sm:px-12 sm:pt-14 lg:px-20">
+    <div aria-hidden className="glow absolute inset-0 -z-10 opacity-60" />
+    <Device shot={shot} label={label} priority={priority} />
+  </div>
+);
+
 export const FeatureLinks = ({ features }: { features: Feature[] }) => (
   <ul className="grid gap-x-14 sm:grid-cols-2 lg:grid-cols-3">
-    {features.map(({ slug, label, summary }) => (
+    {features.map(({ slug, label, summary, soon }) => (
       <li key={slug} className="border-t border-night/15 pt-5 pb-9">
         <Link href={`/features/${slug}`} className="text-lg font-semibold underline-offset-4 hover:underline">
           {label}
         </Link>
+        {soon && <SoonTag className="ml-3 align-[3px]" />}
         <p className="mt-1.5 text-night/75">{summary}</p>
       </li>
     ))}
@@ -89,21 +149,28 @@ export const FeatureLinks = ({ features }: { features: Feature[] }) => (
 
 export function CallToAction() {
   return (
-    <section className={cn(wide, "pb-20 sm:pb-28")}>
-      <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-8 rounded-2xl bg-night px-6 py-12 text-white sm:px-14 sm:py-16">
-        <div>
-          <Heading>Start with your own products</Heading>
-          <p className="mt-4 max-w-md text-lg text-white/75">
-            Create a workspace, add a marketplace and a few SKUs, and see if it fits the way you work.
+    <section className={cn(wide, "pb-24 sm:pb-32")}>
+      <Reveal>
+        <div className="relative isolate overflow-hidden rounded-[2rem] border border-glass/10 bg-[#0b0d15] px-6 py-20 text-center sm:px-14 sm:py-28">
+          <div aria-hidden className="grid-lines absolute inset-0 -z-10 [mask-image:radial-gradient(ellipse_60%_70%_at_50%_100%,#000,transparent)]" />
+          <div
+            aria-hidden
+            className="absolute -bottom-40 left-1/2 -z-10 h-80 w-[48rem] max-w-[140%] -translate-x-1/2 rounded-full bg-beam/40 blur-[110px]"
+          />
+          <h2 className="shine mx-auto max-w-3xl pb-1 font-display text-[clamp(2.3rem,5vw,4.2rem)] leading-[1.02]">
+            Stop counting stock in Excel
+          </h2>
+          <p className="mx-auto mt-5 max-w-md text-lg text-night/65">
+            Book 15 minutes with us. We show you Stoklix with your own stores in mind, then set it up with you.
           </p>
+          <div className={cn(buttonRow, "mt-10")}>
+            <MainButton className="w-full sm:w-auto" />
+            <SecondButton href="/pricing" className="w-full sm:w-auto">
+              See pricing
+            </SecondButton>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-x-7 gap-y-4">
-          <MainButton className="focus-visible:outline-white!" />
-          <Link href="/contact" className="font-semibold underline decoration-white/40 underline-offset-4 hover:decoration-white">
-            Talk to us
-          </Link>
-        </div>
-      </div>
+      </Reveal>
     </section>
   );
 }

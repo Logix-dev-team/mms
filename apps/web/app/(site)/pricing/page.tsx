@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 import type { Metadata } from "next";
 import { CallToAction, Heading, MainButton, PageTop, wide } from "@/components/site/parts";
+import { UsageCosts } from "@/components/site/new-features";
 import { Plans } from "@/components/site/plans";
 import { QuestionList } from "@/components/site/question-list";
 import { inEveryPlan } from "@/lib/plans";
@@ -13,9 +14,9 @@ export const metadata: Metadata = {
 
 const questions = [
   {
-    ask: "Do I need a card to try it?",
+    ask: "How do I start?",
     answer:
-      "No. Create an account and add your products. When you want a plan, tell us which one and we'll set it up with you.",
+      "Book a 15-minute demo on WhatsApp. We show you Stoklix with your stores in mind, then set up your workspace and plan with you. No card needed.",
   },
   {
     ask: "What counts as an order?",
@@ -26,8 +27,14 @@ const questions = [
     answer: "Nothing stops working, and no order is refused. If it keeps happening, we'll talk about a bigger plan.",
   },
   {
-    ask: "Does any plan connect to Amazon or Noon?",
-    answer: "Not yet. In every plan you add orders and ad results yourself.",
+    ask: "Does every plan connect to my stores?",
+    answer:
+      "Yes. Every plan can bring in orders from Amazon, Shopify, WordPress and your own website, and prices and stock from Noon. Ad results are still added by hand.",
+  },
+  {
+    ask: "What will WhatsApp messages and the AI assistant cost?",
+    answer:
+      "When they are ready: WhatsApp messages are charged per message, based on Meta's price. The assistant has a free allowance every month, and you pay for extra use. Connecting your courier is free; you pay the courier directly.",
   },
 ];
 
@@ -54,6 +61,9 @@ export default function PricingPage() {
             ))}
           </ul>
         </div>
+      </section>
+      <section className={cn(wide, "pt-20 sm:pt-28")}>
+        <UsageCosts />
       </section>
       <section className={cn(wide, "grid gap-x-20 gap-y-8 py-20 sm:py-28 lg:grid-cols-[2fr_3fr]")}>
         <Heading>About paying</Heading>
